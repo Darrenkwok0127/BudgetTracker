@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UserNotifications
 
 // MARK: - Language & Theme Enums
 enum AppLanguage: String, CaseIterable, Codable {
@@ -215,6 +216,7 @@ struct SavedAppData: Codable {
     var categories: [CategoryItem]
     var accounts: [AccountItem]
     var transactions: [TransactionRecord]
+    var pendingTransactions: [TransactionRecord]?
     var ledgers: [LedgerItem]?
     var activeLedgerId: UUID?
     var language: AppLanguage
@@ -222,6 +224,9 @@ struct SavedAppData: Codable {
     var currency: String
     var monthlyBudget: Double
     var isMonthlyBudgetEnabled: Bool?
+    var isAutoSaveCapturedPayments: Bool?
+    var notifyOnAutoCapture: Bool?
+    var customShortcutURL: String?
 }
 
 class BudgetStore: ObservableObject {
@@ -231,6 +236,7 @@ class BudgetStore: ObservableObject {
     @Published var categories: [CategoryItem] = []
     @Published var accounts: [AccountItem] = []
     @Published var transactions: [TransactionRecord] = []
+    @Published var pendingTransactions: [TransactionRecord] = []
     @Published var ledgers: [LedgerItem] = []
     @Published var activeLedgerId: UUID = UUID()
     @Published var language: AppLanguage = .english
@@ -238,6 +244,11 @@ class BudgetStore: ObservableObject {
     @Published var currency: String = "HKD"
     @Published var monthlyBudget: Double = 10000
     @Published var isMonthlyBudgetEnabled: Bool = true
+    
+    // Payment Capture Settings (Ching-style)
+    @Published var isAutoSaveCapturedPayments: Bool = true
+    @Published var notifyOnAutoCapture: Bool = true
+    @Published var customShortcutURL: String = ""
     
     private let fileURL: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -264,7 +275,7 @@ class BudgetStore: ObservableObject {
         }
     }
     
-    // MARK: - Ledgers (Swipe Left/Right)
+    // MARK: - Ledgers
     func switchLedger(direction: Int) {
         guard ledgers.count > 1,
               let idx = ledgers.firstIndex(where: { $0.id == activeLedgerId }) else { return }
@@ -291,7 +302,7 @@ class BudgetStore: ObservableObject {
         save()
     }
     
-    // MARK: - Transactions (Add, Update, Delete)
+    // MARK: - Transactions
     func addTransaction(
         type: TransactionType,
         amount: Double,
@@ -333,8 +344,6 @@ class BudgetStore: ObservableObject {
     func updateTransaction(_ original: TransactionRecord, with updated: TransactionRecord) {
         guard updated.amount > 0,
               let idx = transactions.firstIndex(where: { $0.id == original.id }) else { return }
-        
-        // Reverse old balance effect, then apply new balance effect
         applyBalanceImpact(for: original, reverse: true)
         transactions[idx] = updated
         applyBalanceImpact(for: updated, reverse: false)
@@ -344,6 +353,18 @@ class BudgetStore: ObservableObject {
     func deleteTransaction(_ record: TransactionRecord) {
         applyBalanceImpact(for: record, reverse: true)
         transactions.removeAll { $0.id == record.id }
+        save()
+    }
+    
+    func confirmPendingTransaction(_ pending: TransactionRecord) {
+        pendingTransactions.removeAll { $0.id == pending.id }
+        transactions.insert(pending, at: 0)
+        applyBalanceImpact(for: pending, reverse: false)
+        save()
+    }
+    
+    func dismissPendingTransaction(_ pending: TransactionRecord) {
+        pendingTransactions.removeAll { $0.id == pending.id }
         save()
     }
     
@@ -370,11 +391,109 @@ class BudgetStore: ObservableObject {
             .sorted { $0.date > $1.date }
     }
     
-    // MARK: - Smart HK Auto-Detection for Shortcuts (Octopus, AlipayHK, HSBC, PayMe)
+    // MARK: - Ching-Style HK Notification Capture & Parser
+    @discardableResult
+    func capturePaymentNotification(appName: String, title: String, body: String) -> String {
+        let fullText = [appName, title, body]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        
+        guard !fullText.isEmpty else {
+            return t("Empty notification text.", "通知內容為空。")
+        }
+        
+        // Ignore pure auto-top-up / promotional alerts that aren't expenses
+        let lower = fullText.lowercased()
+        let ignoreKeywords = ["otp", "one-time password", "驗證碼", "verification code", "promotion", "優惠", "coupon"]
+        if ignoreKeywords.contains(where: { lower.contains($0) }) {
+            return t("Ignored non-payment notification.", "已略過非付款通知。")
+        }
+        
+        guard let amount = parseAmount(from: fullText), amount > 0 else {
+            return t("No payment amount found in notification.", "通知中找不到金額。")
+        }
+        
+        // Detect Expense vs Income (e.g. PayMe received payment / FPS incoming)
+        let incomeKeywords = ["paid you", "sent you", "received", "credited", "向你付款", "收到", "入帳", "轉入", "收款"]
+        let txType: TransactionType = incomeKeywords.contains(where: { lower.contains($0) }) ? .income : .expense
+        
+        guard let account = smartMatchAccount(sourceHint: appName, text: fullText) else {
+            return t("No account available.", "找不到可用帳戶。")
+        }
+        
+        let matchedCat = smartMatchCategory(merchantOrText: fullText, type: txType)
+        let catName = matchedCat?.localizedName(language) ?? (txType == .income ? t("Income", "收入") : t("Shopping", "購物"))
+        let catIcon = matchedCat?.icon ?? (txType == .income ? "banknote.fill" : "cart.fill")
+        let cleanNote = body.isEmpty ? title : body
+        let shortNote = "Auto: \(cleanNote.prefix(50))"
+        
+        // Deduplicate: skip if same amount & account logged within last 8 seconds
+        if let latest = transactions.first,
+           latest.accountId == account.id,
+           latest.amount == amount,
+           abs(latest.date.timeIntervalSinceNow) < 8 {
+            return t("Duplicate payment skipped.", "已略過重複通知。")
+        }
+        
+        let record = TransactionRecord(
+            type: txType,
+            amount: amount,
+            date: Date(),
+            categoryName: catName,
+            subcategoryName: smartMatchSubcategory(merchantOrText: fullText, category: matchedCat),
+            categoryIcon: catIcon,
+            accountId: account.id,
+            ledgerId: activeLedgerId,
+            note: shortNote
+        )
+        
+        if isAutoSaveCapturedPayments {
+            transactions.insert(record, at: 0)
+            applyBalanceImpact(for: record, reverse: false)
+            save()
+            
+            let msg = "\(txType == .income ? "+" : "-")\(account.currency) \(formatExactDecimal(amount)) • \(catName) (\(account.name))"
+            if notifyOnAutoCapture {
+                sendCaptureNotification(
+                    title: t("Auto-Recorded Payment", "已自動記帳"),
+                    body: msg
+                )
+            }
+            return msg
+        } else {
+            pendingTransactions.insert(record, at: 0)
+            save()
+            
+            let msg = "\(account.currency) \(formatExactDecimal(amount)) • \(catName) (\(account.name))"
+            if notifyOnAutoCapture {
+                sendCaptureNotification(
+                    title: t("Payment Captured — Tap to Confirm", "擷取到交易 — 開啟 App 確認"),
+                    body: msg
+                )
+            }
+            return t("Added to pending confirmation: ", "已加入待確認：") + msg
+        }
+    }
+    
+    func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+    
+    private func sendCaptureNotification(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+    
     func parseAmount(from text: String) -> Double? {
-        // Matches patterns like HK$3.40, HKD 50, $12.5, 3.40
+        // Prioritize explicit currency amounts first (e.g. HK$3.40, HKD 3.4, $3.40, 港元 3.4)
         let patterns = [
-            "(?:HK\\$|HKD|USD|\\$)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)",
+            "(?:HK\\$|HKD|USD|RMB|CNY|港元|港幣|\\$)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)",
+            "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)\\s*(?:HKD|港元|港幣|元)",
             "([0-9]+(?:,[0-9]{3})*\\.[0-9]{1,2})",
             "([0-9]+(?:\\.[0-9]+)?)"
         ]
@@ -396,11 +515,12 @@ class BudgetStore: ObservableObject {
     func smartMatchAccount(sourceHint: String, text: String) -> AccountItem? {
         let combined = (sourceHint + " " + text).lowercased()
         let keywordPairs: [(keywords: [String], accountMatches: [String])] = [
-            (["octopus", "八達通"], ["octopus", "八達通"]),
+            (["octopus", "八達通", "wallet", "錢包", "kmb", "九巴", "citybus", "城巴", "mtr", "港鐵"], ["octopus", "八達通"]),
             (["alipay", "支付寶"], ["alipay", "支付寶"]),
             (["payme"], ["payme"]),
-            (["hsbc", "匯豐"], ["hsbc", "匯豐", "bank"]),
-            (["apple pay", "visa", "mastercard", "credit"], ["credit", "card", "信用卡"])
+            (["hsbc", "匯豐", "滙豐"], ["hsbc", "匯豐", "滙豐", "bank"]),
+            (["bochk", "中銀", "hang seng", "恒生", "mox", "za bank"], ["bank", "銀行"]),
+            (["apple pay", "visa", "mastercard", "amex", "credit"], ["credit", "card", "信用卡"])
         ]
         for pair in keywordPairs {
             if pair.keywords.contains(where: { combined.contains($0) }) {
@@ -411,13 +531,16 @@ class BudgetStore: ObservableObject {
                 }
             }
         }
-        return accounts.first(where: { $0.name.localizedCaseInsensitiveContains(sourceHint) }) ?? accounts.first
+        return accounts.first(where: { !sourceHint.isEmpty && $0.name.localizedCaseInsensitiveContains(sourceHint) }) ?? accounts.first
     }
     
-    func smartMatchCategory(merchantOrText: String) -> CategoryItem? {
+    func smartMatchCategory(merchantOrText: String, type: TransactionType = .expense) -> CategoryItem? {
         let lower = merchantOrText.lowercased()
-        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "港鐵", "巴士", "小巴", "八達通"]
-        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "餐", "茶記", "咖啡"]
+        if type == .income {
+            return categories.first(where: { $0.type == .income })
+        }
+        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "港鐵", "巴士", "小巴", "電車", "渡輪", "八達通"]
+        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡"]
         
         if transportKeys.contains(where: { lower.contains($0) }) {
             return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通")) })
@@ -426,6 +549,18 @@ class BudgetStore: ObservableObject {
             return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("food") || $0.nameZH.contains("餐飲")) })
         }
         return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("shop") || $0.nameZH.contains("購物")) }) ?? categories.first(where: { $0.type == .expense })
+    }
+    
+    func smartMatchSubcategory(merchantOrText: String, category: CategoryItem?) -> String? {
+        guard let cat = category, !cat.subcategories.isEmpty else { return nil }
+        let lower = merchantOrText.lowercased()
+        if lower.contains("kmb") || lower.contains("citybus") || lower.contains("bus") || lower.contains("巴士") || lower.contains("九巴") || lower.contains("城巴") {
+            return cat.subcategories.first(where: { $0.lowercased().contains("bus") || $0.contains("巴士") })
+        }
+        if lower.contains("mtr") || lower.contains("港鐵") {
+            return cat.subcategories.first(where: { $0.lowercased().contains("mtr") || $0.contains("港鐵") })
+        }
+        return nil
     }
     
     // MARK: - Categories
@@ -552,13 +687,17 @@ class BudgetStore: ObservableObject {
             categories: categories,
             accounts: accounts,
             transactions: transactions,
+            pendingTransactions: pendingTransactions,
             ledgers: ledgers,
             activeLedgerId: activeLedgerId,
             language: language,
             theme: theme,
             currency: currency,
             monthlyBudget: monthlyBudget,
-            isMonthlyBudgetEnabled: isMonthlyBudgetEnabled
+            isMonthlyBudgetEnabled: isMonthlyBudgetEnabled,
+            isAutoSaveCapturedPayments: isAutoSaveCapturedPayments,
+            notifyOnAutoCapture: notifyOnAutoCapture,
+            customShortcutURL: customShortcutURL
         )
         if let encoded = try? JSONEncoder().encode(data) {
             try? encoded.write(to: fileURL, options: .atomic)
@@ -571,11 +710,15 @@ class BudgetStore: ObservableObject {
             self.categories = decoded.categories
             self.accounts = decoded.accounts
             self.transactions = decoded.transactions
+            self.pendingTransactions = decoded.pendingTransactions ?? []
             self.language = decoded.language
             self.theme = decoded.theme
             self.currency = decoded.currency
             self.monthlyBudget = decoded.monthlyBudget
             self.isMonthlyBudgetEnabled = decoded.isMonthlyBudgetEnabled ?? true
+            self.isAutoSaveCapturedPayments = decoded.isAutoSaveCapturedPayments ?? true
+            self.notifyOnAutoCapture = decoded.notifyOnAutoCapture ?? true
+            self.customShortcutURL = decoded.customShortcutURL ?? ""
             
             if let savedLedgers = decoded.ledgers, !savedLedgers.isEmpty {
                 self.ledgers = savedLedgers
@@ -619,6 +762,7 @@ class BudgetStore: ObservableObject {
             AccountItem(name: "Credit Card", icon: "creditcard.fill", balance: 0, currency: "HKD")
         ]
         transactions = []
+        pendingTransactions = []
     }
     
     func t(_ en: String, _ zh: String) -> String {

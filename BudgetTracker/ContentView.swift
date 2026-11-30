@@ -1492,6 +1492,47 @@ struct TransactionsView: View {
                 .background(Color.cardBackground)
                 
                 List {
+                    if !store.pendingTransactions.isEmpty {
+                        Section(store.t("Pending Confirmation", "待確認交易")) {
+                            ForEach(store.pendingTransactions) { pending in
+                                HStack {
+                                    Image(systemName: pending.categoryIcon)
+                                        .foregroundStyle(.orange)
+                                        .frame(width: 28)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(pending.categoryName) • \(store.accountName(for: pending.accountId))")
+                                            .font(.subheadline.bold())
+                                        Text(pending.note)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text("\(pending.type == .income ? "+" : "-")\(store.formatExactDecimal(pending.amount))")
+                                        .bold()
+                                        .foregroundStyle(pending.type == .income ? .green : .red)
+                                    
+                                    Button {
+                                        store.confirmPendingTransaction(pending)
+                                    } label: {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.green)
+                                    }
+                                    .buttonStyle(.plain)
+                                    
+                                    Button {
+                                        store.dismissPendingTransaction(pending)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                     if groupedByDay.isEmpty {
                         Text(store.t("No records found.", "暫無紀錄。"))
                             .foregroundStyle(.secondary)
@@ -1908,22 +1949,15 @@ struct SettingsView: View {
                         }
                     }
                 }
-                
-                // Apple Shortcuts & HK Auto-Tracking Section
-                Section(store.t("Apple Shortcuts & Auto-Tracking", "Apple 捷徑與自動記帳")) {
-                    HStack {
-                        Spacer()
-                        ShortcutsLink()
-                        Spacer()
-                    }
-                    .listRowBackground(Color.clear)
-                    
-                    Button {
-                        showShortcutGuide = true
+            
+                Section(store.t("Payment Capture & Shortcuts", "付款擷取與捷徑")) {
+                    NavigationLink {
+                        PaymentCaptureSettingsView()
                     } label: {
-                        Label(store.t("Setup Octopus / AlipayHK / HSBC / PayMe", "設定八達通 / AlipayHK / HSBC / PayMe 自動記帳"), systemImage: "wand.and.stars")
+                        Label(store.t("Auto-Record Setup (Octopus / AlipayHK / HSBC / PayMe)", "自動記帳設定（八達通 / AlipayHK / HSBC / PayMe）"), systemImage: "bell.badge.fill")
                     }
                 }
+
                 
                 Section(store.t("Ledgers (Swipe Left/Right to Switch)", "帳本管理（左右滑動切換）")) {
                     ForEach(store.ledgers) { ledger in
@@ -1971,7 +2005,7 @@ struct SettingsView: View {
             }
             .navigationTitle(store.t("Settings", "設定"))
             .sheet(isPresented: $showShortcutGuide) {
-                AutoTrackingGuideSheet()
+                PaymentCaptureSettingsView()
             }
             .alert(store.t("Reset all data?", "確定重設所有資料？"), isPresented: $showResetAlert) {
                 Button(store.t("Cancel", "取消"), role: .cancel) {}
@@ -1981,38 +2015,130 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - HK Auto-Tracking Setup Guide Sheet
-struct AutoTrackingGuideSheet: View {
+// MARK: - Ching-Style Payment Capture & iOS 27 Shortcut Setup View
+struct PaymentCaptureSettingsView: View {
     @EnvironmentObject var store: BudgetStore
-    @Environment(\.dismiss) var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var lastTestResult = ""
     
     var body: some View {
-        NavigationStack {
-            List {
-                Section(store.t("1. Apple Pay & Octopus (100% Automatic)", "1. Apple Pay 及八達通（全自動）")) {
-                    Text(store.t(
-                        "1. Open Apple Shortcuts → Automation → Tap (+).\n2. Choose 'Transaction'.\n3. Select your Apple Pay Octopus & bank cards → select 'Run Immediately'.\n4. Add action: 'Auto Log Apple Pay / Octopus'.\n5. Map Amount → Shortcut Input (Amount), Merchant → Shortcut Input (Merchant), Card → Shortcut Input (Card or Pass).\n\nNow tapping Octopus on KMB/MTR ($3.4) logs automatically under Transport!",
-                        "1. 開啟 Apple「捷徑」→「自動化」→ 點擊（+）。\n2. 選擇「交易」。\n3. 選擇八達通及銀行卡 → 選取「立即執行」。\n4. 新增動作：「Auto Log Apple Pay / Octopus」。\n5. 將 Amount 設為 Shortcut Input (金額)、Merchant 設為 (商戶)、Card 設為 (卡片)。\n\n以後搭巴士（$3.4）或港鐵拍八達通即會自動記錄至交通分類！"
-                    ))
-                    .font(.subheadline)
+        Form {
+            // 1. Capture Behavior
+            Section(store.t("Capture Settings", "擷取設定")) {
+                Toggle(store.t("Auto-Save Immediately", "擷取後自動直接入帳"), isOn: $store.isAutoSaveCapturedPayments)
+                    .onChange(of: store.isAutoSaveCapturedPayments) { _, _ in store.save() }
+                
+                Toggle(store.t("Notify When Captured", "擷取時發送通知"), isOn: $store.notifyOnAutoCapture)
+                    .onChange(of: store.notifyOnAutoCapture) { _, newValue in
+                        if newValue { store.requestNotificationPermission() }
+                        store.save()
+                    }
+            }
+            
+            // 2. Open / Add Shortcut Button
+            Section(store.t("Apple Shortcuts", "Apple 捷徑")) {
+                Button {
+                    if let url = URL(string: store.customShortcutURL), !store.customShortcutURL.isEmpty {
+                        openURL(url)
+                    } else if let shortcutsApp = URL(string: "shortcuts://create-shortcut") {
+                        openURL(shortcutsApp)
+                    }
+                } label: {
+                    Label(
+                        store.customShortcutURL.isEmpty
+                            ? store.t("Create Shortcut in Apple Shortcuts", "開啟 Apple 捷徑建立自動記帳")
+                            : store.t("Get My Saved iCloud Shortcut", "取得我的 iCloud 捷徑"),
+                        systemImage: "plus.app.fill"
+                    )
+                    .font(.headline)
                 }
                 
-                Section(store.t("2. HSBC / PayMe / AlipayHK (via SMS / Email Alerts)", "2. HSBC / PayMe / AlipayHK（經短訊/電郵通知自動記錄）")) {
-                    Text(store.t(
-                        "Because iOS blocks automations from app push notifications, enable SMS or Email transaction alerts in HSBC/PayMe/AlipayHK:\n\n1. Open Shortcuts → Automation → (+).\n2. Choose 'Message' (or 'Email') → filter by Sender (e.g., HSBC) or 'Message Contains' (e.g., HKD).\n3. Select 'Run Immediately'.\n4. Add action: 'Auto Log from Payment Alert'.\n5. Set Alert Text → Shortcut Input, and Source App → HSBC / PayMe / AlipayHK.",
-                        "由於 iOS 系統限制無法直接以 App 推送通知觸發自動化，建議在銀行/電子錢包開啟短訊或電郵交易提示：\n\n1. 開啟「捷徑」→「自動化」→（+）。\n2. 選擇「訊息」（或「電郵」）→ 篩選寄件人（如 HSBC）或內容包含「HKD」。\n3. 選取「立即執行」。\n4. 新增動作：「Auto Log from Payment Alert」。\n5. 將 Alert Text 設為 Shortcut Input，Source App 填寫 HSBC / PayMe / AlipayHK。"
-                    ))
-                    .font(.subheadline)
+                HStack {
+                    Spacer()
+                    ShortcutsLink()
+                    Spacer()
                 }
+                .listRowBackground(Color.clear)
+                
+                TextField(store.t("Optional: Paste your iCloud Shortcut link", "選填：貼上你的 iCloud 捷徑連結"), text: $store.customShortcutURL)
+                    .autocorrectionDisabled()
+                    .onChange(of: store.customShortcutURL) { _, _ in store.save() }
             }
-            .navigationTitle(store.t("Auto-Tracking Guide", "自動記帳設定教學"))
-            .iOSInlineTitle()
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(store.t("Done", "完成")) { dismiss() }
+            
+            // 3. Step-by-Step iOS 27 Setup Guide)
+            Section(store.t("iOS 27 Setup Guide", "iOS 27 設定指南")) {
+                Text(store.t(
+                    """
+                    1. Tap "Create Shortcut in Apple Shortcuts" above.
+                    2. Add ONE action: search for your app → select "Log Payment Notification".
+                    3. Set "Notification Body / Text" → tap "Shortcut Input" (choose Notification Body/Text).
+                    4. Name the shortcut "Record to MyBudget" and tap Done.
+                    5. Long-press the shortcut → Edit → tap the "Notification" trigger (+) → select:
+                       • Wallet (for Apple Pay & Octopus bus/MTR)
+                       • AlipayHK
+                       • HSBC HK
+                       • PayMe
+                    6. Turn ON "Automation", turn OFF "Notify When Run", and leave filters empty.
+                    7. First time it runs, tap "Always Allow".
+                    """,
+                    """
+                    1. 點擊上方「開啟 Apple 捷徑建立自動記帳」。
+                    2. 新增一個動作：搜尋你的 App → 選擇「Log Payment Notification」。
+                    3. 將「Notification Body / Text」設為「捷徑輸入」(Shortcut Input)。
+                    4. 將捷徑命名為「記錄到我的帳本」並按完成。
+                    5. 在「所有捷徑」長按該捷徑 → 編輯 → 在「通知」觸發點「＋」→ 選擇：
+                       • 錢包 (Wallet)（八達通巴士／港鐵及 Apple Pay）
+                       • AlipayHK
+                       • HSBC HK
+                       • PayMe
+                    6. 開啟「自動化」、關閉「執行時通知」、不要加入篩選條件。
+                    7. 首次執行詢問權限時選「永遠允許」。
+                    """
+                ))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+            
+            // 4. Built-in HK Notification Parser Tester
+            Section(store.t("Test HK Auto-Capture", "測試香港付款通知辨識")) {
+                Button("🚌 Test Octopus Bus ($3.4)") {
+                    lastTestResult = store.capturePaymentNotification(
+                        appName: "Wallet",
+                        title: "Octopus",
+                        body: "KMB Bus fare deducted HK$3.40"
+                    )
+                }
+                Button("📱 Test AlipayHK ($48.5)") {
+                    lastTestResult = store.capturePaymentNotification(
+                        appName: "AlipayHK",
+                        title: "AlipayHK",
+                        body: "You paid HK$48.50 at TamJai SamGor"
+                    )
+                }
+                Button("🏦 Test HSBC ($120)") {
+                    lastTestResult = store.capturePaymentNotification(
+                        appName: "HSBC HK",
+                        title: "HSBC",
+                        body: "Card transaction of HKD 120.00 at Starbucks"
+                    )
+                }
+                Button("💸 Test PayMe Received (+$200)") {
+                    lastTestResult = store.capturePaymentNotification(
+                        appName: "PayMe",
+                        title: "PayMe",
+                        body: "Alex paid you HK$200.00"
+                    )
+                }
+                
+                if !lastTestResult.isEmpty {
+                    Text(lastTestResult)
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
                 }
             }
         }
+        .navigationTitle(store.t("Payment Capture", "付款擷取"))
+        .iOSInlineTitle()
     }
 }
 
