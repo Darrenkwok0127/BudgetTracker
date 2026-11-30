@@ -1,7 +1,7 @@
 {
   "images" : [
     {
-      "filename" : "output-onlinepngtools (1).png",
+      "filename" : "output-onlinepngtools (1).jpeg",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
@@ -13,6 +13,7 @@
           "value" : "dark"
         }
       ],
+      "filename" : "output-onlinepngtools (1) 1.jpeg",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
@@ -24,6 +25,7 @@
           "value" : "tinted"
         }
       ],
+      "filename" : "output-onlinepngtools (1) 2.jpeg",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"

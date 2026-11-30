@@ -1,4 +1,6 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import AppIntents
 
 struct ContentView: View {
     @StateObject private var store = BudgetStore.shared
@@ -36,12 +38,65 @@ struct ContentView: View {
     }
 }
 
-// MARK: - TAB 1: Main Menu (Tap to Record, Long-Press to Edit Category)
+// MARK: - Ledger Switcher Banner & Swipe Gesture
+struct LedgerBanner: View {
+    @EnvironmentObject var store: BudgetStore
+    
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation { store.switchLedger(direction: -1) }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+            }
+            
+            Label(store.activeLedger?.name ?? "Personal", systemImage: store.activeLedger?.icon ?? "book.closed.fill")
+                .font(.subheadline.bold())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.accentColor.opacity(0.15))
+                .foregroundStyle(Color.accentColor)
+                .clipShape(Capsule())
+            
+            Button {
+                withAnimation { store.switchLedger(direction: 1) }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+extension View {
+    func ledgerSwipeGesture(store: BudgetStore) -> some View {
+        self.simultaneousGesture(
+            DragGesture(minimumDistance: 50)
+                .onEnded { value in
+                    if abs(value.translation.width) > abs(value.translation.height) * 1.5 {
+                        withAnimation {
+                            if value.translation.width < -50 {
+                                store.switchLedger(direction: 1)
+                            } else if value.translation.width > 50 {
+                                store.switchLedger(direction: -1)
+                            }
+                        }
+                    }
+                }
+        )
+    }
+}
+
+// MARK: - TAB 1: Main Menu
 struct MainMenuView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var selectedCategoryForRecord: CategoryItem?
     @State private var selectedCategoryForEdit: CategoryItem?
     @State private var showAddCategory = false
+    @State private var draggedCategory: CategoryItem?
     
     let columns = [GridItem(.adaptive(minimum: 80), spacing: 16)]
     
@@ -56,8 +111,8 @@ struct MainMenuView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text(store.t("Tip: Tap an icon to record • Long-press to edit", "提示：點擊圖示記帳 • 長按圖示編輯分類"))
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(store.t("Tap to record • Hold & drag to reorder • Swipe left/right to switch ledger", "點擊記帳 • 長按拖曳排序 • 左右滑動切換帳本"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -70,11 +125,20 @@ struct MainMenuView: View {
                         
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(expenseCategories) { item in
-                                CategoryIconButton(
-                                    item: item,
-                                    onTap: { selectedCategoryForRecord = item },
-                                    onLongPress: { selectedCategoryForEdit = item }
-                                )
+                                CategoryIconButton(item: item) {
+                                    selectedCategoryForRecord = item
+                                } onEdit: {
+                                    selectedCategoryForEdit = item
+                                }
+                                .onDrag {
+                                    draggedCategory = item
+                                    return NSItemProvider(object: item.id.uuidString as NSString)
+                                }
+                                .onDrop(of: [.text], delegate: CategoryDropDelegate(
+                                    targetItem: item,
+                                    draggedItem: $draggedCategory,
+                                    store: store
+                                ))
                             }
                         }
                     }
@@ -90,11 +154,20 @@ struct MainMenuView: View {
                         
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(incomeCategories) { item in
-                                CategoryIconButton(
-                                    item: item,
-                                    onTap: { selectedCategoryForRecord = item },
-                                    onLongPress: { selectedCategoryForEdit = item }
-                                )
+                                CategoryIconButton(item: item) {
+                                    selectedCategoryForRecord = item
+                                } onEdit: {
+                                    selectedCategoryForEdit = item
+                                }
+                                .onDrag {
+                                    draggedCategory = item
+                                    return NSItemProvider(object: item.id.uuidString as NSString)
+                                }
+                                .onDrop(of: [.text], delegate: CategoryDropDelegate(
+                                    targetItem: item,
+                                    draggedItem: $draggedCategory,
+                                    store: store
+                                ))
                             }
                         }
                     }
@@ -104,18 +177,21 @@ struct MainMenuView: View {
                 }
                 .padding()
             }
+            .ledgerSwipeGesture(store: store)
             .navigationTitle(store.t("Quick Record", "快速記帳"))
+            .iOSInlineTitle()
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    LedgerBanner()
+                }
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showAddCategory = true
-                    } label: {
+                    Button { showAddCategory = true } label: {
                         Image(systemName: "plus.circle")
                     }
                 }
             }
-            .sheet(item: $selectedCategoryForRecord) { category in
-                AddTransactionSheet(category: category)
+            .fullScreenCover(item: $selectedCategoryForRecord) { category in
+                AddTransactionSheet(categoryId: category.id)
             }
             .sheet(item: $selectedCategoryForEdit) { category in
                 EditCategorySheet(category: category)
@@ -127,11 +203,31 @@ struct MainMenuView: View {
     }
 }
 
+struct CategoryDropDelegate: DropDelegate {
+    let targetItem: CategoryItem
+    @Binding var draggedItem: CategoryItem?
+    let store: BudgetStore
+    
+    func dropEntered(info: DropInfo) {
+        guard let dragged = draggedItem,
+              dragged.id != targetItem.id,
+              dragged.type == targetItem.type else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            store.moveCategory(fromId: dragged.id, toId: targetItem.id)
+        }
+    }
+    
+    func performDrop(info: DropInfo) -> Bool {
+        draggedItem = nil
+        return true
+    }
+}
+
 struct CategoryIconButton: View {
     @EnvironmentObject var store: BudgetStore
     let item: CategoryItem
     let onTap: () -> Void
-    let onLongPress: () -> Void
+    let onEdit: () -> Void
     
     var body: some View {
         VStack(spacing: 8) {
@@ -149,20 +245,578 @@ struct CategoryIconButton: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture {
-            onTap()
-        }
-        .onLongPressGesture(minimumDuration: 0.45) {
-            onLongPress()
+        .onTapGesture { onTap() }
+        .contextMenu {
+            Button {
+                onEdit()
+            } label: {
+                Label(store.t("Edit Category", "編輯分類"), systemImage: "pencil")
+            }
         }
     }
 }
 
-// MARK: - Edit Category Sheet (Name, Icon, Color, Subcategories)
+// MARK: - RECORDING SCREEN (accentBlue + accentTeal + Compact Subcategories)
+struct AddTransactionSheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    let categoryId: UUID
+    
+    @State private var expression = "0"
+    @State private var selectedSubcategory: String? = nil
+    @State private var selectedAccountId: UUID? = nil
+    @State private var note = ""
+    @State private var date = Date()
+    @State private var isContinuousInput = false
+    @State private var savedToast = false
+    
+    @State private var showNoteAlert = false
+    @State private var showAccountPicker = false
+    @State private var showDatePicker = false
+    @State private var showSubcategorySettings = false
+    
+    private let accentBlue = Color(red: 0, green: 0.47, blue: 0.83)
+    private let accentTeal = Color(red: 0.25, green: 0.7, blue: 0.65)
+    
+    var category: CategoryItem? {
+        store.categories.first(where: { $0.id == categoryId })
+    }
+    
+    var activeCurrency: String {
+        store.accountCurrency(for: selectedAccountId)
+    }
+    
+    var activeSymbol: String {
+        store.currencySymbol(for: activeCurrency)
+    }
+    
+    var evaluatedAmount: Double {
+        evaluateExpression(expression)
+    }
+    
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top Bar
+            HStack {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.title3.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                }
+                Spacer()
+                if let cat = category {
+                    HStack(spacing: 6) {
+                        Image(systemName: cat.icon)
+                            .foregroundStyle(cat.displayColor)
+                        Text(cat.localizedName(store.language))
+                            .font(.headline)
+                    }
+                }
+                Spacer()
+                Color.clear.frame(width: 36, height: 36)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            
+            // Large Centered Amount Display
+            Spacer()
+            VStack(spacing: 8) {
+                Text("\(activeSymbol)\(expression)")
+                    .font(.system(size: 54, weight: .regular, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
+                    .padding(.horizontal, 20)
+                
+                if !note.isEmpty {
+                    Text(note)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                
+                if savedToast {
+                    Text(store.t("✓ Saved! Ready for next record", "✓ 已儲存！請繼續輸入下一筆"))
+                        .font(.caption.bold())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.green.opacity(0.2))
+                        .foregroundStyle(.green)
+                        .clipShape(Capsule())
+                        .transition(.opacity)
+                }
+            }
+            Spacer()
+            
+            // Compact Subcategory Pill Bar (Tight height, no wasted gap above toolbar)
+            if let cat = category {
+                ViewThatFits(in: .vertical) {
+                    subcategoryPillsView(cat: cat)
+                    
+                    ScrollView(.vertical, showsIndicators: false) {
+                        subcategoryPillsView(cat: cat)
+                    }
+                    .frame(maxHeight: 84)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            }
+            
+            // Action Toolbar Strip (Note | Account | Date | Cont. Input)
+            HStack(spacing: 0) {
+                ToolbarActionButton(
+                    icon: "note.text",
+                    label: note.isEmpty ? store.t("Note", "備註") : store.t("Edited", "已填"),
+                    isActive: !note.isEmpty
+                ) {
+                    showNoteAlert = true
+                }
+                
+                ToolbarActionButton(
+                    icon: store.accountIcon(for: selectedAccountId),
+                    label: store.accountName(for: selectedAccountId),
+                    isActive: false
+                ) {
+                    showAccountPicker = true
+                }
+                
+                ToolbarActionButton(
+                    icon: "calendar",
+                    label: Calendar.current.isDateInToday(date)
+                        ? store.t("Today", "今天")
+                        : date.formatted(.dateTime.month(.abbreviated).day()),
+                    isActive: !Calendar.current.isDateInToday(date)
+                ) {
+                    showDatePicker = true
+                }
+                
+                ToolbarActionButton(
+                    icon: "infinity.circle",
+                    label: store.t("Cont. Input", "連續記帳"),
+                    isActive: isContinuousInput
+                ) {
+                    isContinuousInput.toggle()
+                }
+            }
+            .padding(.vertical, 7)
+            .padding(.horizontal, 4)
+            .background(accentBlue)
+            
+            // Custom 4x4 Calculator Numpad
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    numKey("7")
+                    numKey("8")
+                    numKey("9")
+                    actionKey(systemImage: "delete.left", tint: accentTeal) { backspace() }
+                }
+                HStack(spacing: 6) {
+                    numKey("4")
+                    numKey("5")
+                    numKey("6")
+                    actionKey(text: "+", tint: accentTeal) { appendOperator("+") }
+                }
+                HStack(spacing: 6) {
+                    numKey("1")
+                    numKey("2")
+                    numKey("3")
+                    actionKey(text: "-", tint: accentTeal) { appendOperator("-") }
+                }
+                HStack(spacing: 6) {
+                    Button {
+                        showAccountPicker = true
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(activeSymbol)
+                                .font(.headline.bold())
+                                .foregroundStyle(Color.primary)
+                            Text(activeCurrency)
+                                .font(.caption2.bold())
+                                .foregroundStyle(accentTeal)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 58)
+                        .background(Color(.tertiarySystemFill))
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    
+                    numKey("0")
+                    numKey(".")
+                    
+                    Button {
+                        saveRecord()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.title2.bold())
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 58)
+                            .background(accentBlue)
+                            .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(evaluatedAmount <= 0 || selectedAccountId == nil)
+                }
+            }
+            .padding(8)
+            .background(Color(.systemBackground))
+        }
+        .background(Color(.systemBackground))
+        .onAppear {
+            if let lastId = category?.lastUsedAccountId,
+               store.accounts.contains(where: { $0.id == lastId }) {
+                selectedAccountId = lastId
+            } else {
+                selectedAccountId = store.accounts.first?.id
+            }
+        }
+        .alert(store.t("Add Note", "新增備註"), isPresented: $showNoteAlert) {
+            TextField(store.t("Enter note...", "輸入備註..."), text: $note)
+            Button(store.t("Done", "完成"), role: .cancel) {}
+        }
+        .sheet(isPresented: $showAccountPicker) {
+            NavigationStack {
+                List(store.accounts) { acc in
+                    Button {
+                        selectedAccountId = acc.id
+                        showAccountPicker = false
+                    } label: {
+                        HStack {
+                            Image(systemName: acc.icon)
+                                .foregroundStyle(accentBlue)
+                                .frame(width: 28)
+                            Text(acc.name)
+                                .foregroundStyle(Color.primary)
+                            Spacer()
+                            Text("\(acc.currency) \(store.formatExactDecimal(acc.balance))")
+                                .foregroundStyle(.secondary)
+                            if selectedAccountId == acc.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(accentBlue)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle(store.t("Select Account", "選擇帳戶"))
+                .iOSInlineTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(store.t("Close", "關閉")) { showAccountPicker = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showDatePicker) {
+            NavigationStack {
+                VStack {
+                    DatePicker("", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                        .datePickerStyle(.graphical)
+                        .padding()
+                    Spacer()
+                }
+                .navigationTitle(store.t("Select Date", "選擇日期"))
+                .iOSInlineTitle()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(store.t("Done", "完成")) { showDatePicker = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showSubcategorySettings) {
+            if let cat = category {
+                SubcategorySettingsSheet(category: cat)
+            }
+        }
+    }
+    
+    @ViewBuilder
+    private func subcategoryPillsView(cat: CategoryItem) -> some View {
+        FlowLayout(spacing: 6) {
+            ForEach(cat.subcategories, id: \.self) { sub in
+                Button {
+                    selectedSubcategory = (selectedSubcategory == sub) ? nil : sub
+                } label: {
+                    Text(sub)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(selectedSubcategory == sub ? accentBlue : Color(.secondarySystemFill))
+                        .foregroundStyle(selectedSubcategory == sub ? Color.white : Color.primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            
+            Button {
+                showSubcategorySettings = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.caption)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color(.secondarySystemFill))
+                    .foregroundStyle(Color.primary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+    
+    // MARK: - Numpad Helpers
+    private func numKey(_ digit: String) -> some View {
+        Button {
+            appendDigit(digit)
+        } label: {
+            Text(digit)
+                .font(.title2.bold())
+                .foregroundStyle(Color.primary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .background(Color(.tertiarySystemFill))
+                .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private func actionKey(text: String? = nil, systemImage: String? = nil, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                if let text = text {
+                    Text(text).font(.title2.bold())
+                } else if let img = systemImage {
+                    Image(systemName: img).font(.title3.bold())
+                }
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity)
+            .frame(height: 58)
+            .background(Color(.tertiarySystemFill))
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private func appendDigit(_ d: String) {
+        if d == "." {
+            let lastPart = expression.components(separatedBy: CharacterSet(charactersIn: "+-")).last ?? ""
+            if lastPart.contains(".") { return }
+            expression += "."
+        } else {
+            if expression == "0" {
+                expression = d
+            } else {
+                expression += d
+            }
+        }
+    }
+    
+    private func appendOperator(_ op: String) {
+        guard let last = expression.last else { return }
+        if last == "+" || last == "-" || last == "." {
+            expression.removeLast()
+        }
+        expression += op
+    }
+    
+    private func backspace() {
+        if expression.count <= 1 {
+            expression = "0"
+        } else {
+            expression.removeLast()
+        }
+    }
+    
+    private func evaluateExpression(_ expr: String) -> Double {
+        var total: Double = 0
+        var currentNumber = ""
+        var currentOp: Character = "+"
+        
+        for ch in expr + "+" {
+            if ch == "+" || ch == "-" {
+                if let val = Double(currentNumber) {
+                    total = (currentOp == "+") ? (total + val) : (total - val)
+                }
+                currentNumber = ""
+                currentOp = ch
+            } else {
+                currentNumber.append(ch)
+            }
+        }
+        return max(total, 0)
+    }
+    
+    private func saveRecord() {
+        guard let cat = category,
+              let accId = selectedAccountId,
+              evaluatedAmount > 0 else { return }
+        
+        store.addTransaction(
+            type: cat.type,
+            amount: evaluatedAmount,
+            categoryName: cat.localizedName(store.language),
+            subcategoryName: selectedSubcategory,
+            categoryIcon: cat.icon,
+            accountId: accId,
+            note: note,
+            date: date,
+            categoryId: cat.id
+        )
+        
+        if isContinuousInput {
+            expression = "0"
+            note = ""
+            withAnimation { savedToast = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                withAnimation { savedToast = false }
+            }
+        } else {
+            dismiss()
+        }
+    }
+}
+
+struct ToolbarActionButton: View {
+    let icon: String
+    let label: String
+    let isActive: Bool
+    let action: () -> Void
+    
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.body.bold())
+                    .foregroundStyle(.white)
+                Text(label)
+                    .font(.caption2.bold())
+                    .lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.95))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .background(isActive ? Color.white.opacity(0.25) : Color.clear)
+            .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Subcategory Settings Sheet
+struct SubcategorySettingsSheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    let category: CategoryItem
+    
+    @State private var subcategories: [String]
+    @State private var newSub = ""
+    
+    init(category: CategoryItem) {
+        self.category = category
+        _subcategories = State(initialValue: category.subcategories)
+    }
+    
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(store.t("Add Subcategory", "新增子分類")) {
+                    HStack {
+                        TextField(store.t("Subcategory name...", "輸入子分類名稱..."), text: $newSub)
+                        Button {
+                            let trimmed = newSub.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty && !subcategories.contains(trimmed) {
+                                subcategories.append(trimmed)
+                                newSub = ""
+                            }
+                        } label: {
+                            Image(systemName: "plus.circle.fill").font(.title3)
+                        }
+                        .disabled(newSub.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                
+                Section(store.t("Drag to Reorder • Swipe to Delete", "拖曳排序 • 滑動刪除")) {
+                    ForEach(subcategories, id: \.self) { sub in
+                        Text(sub)
+                    }
+                    .onMove { from, to in
+                        subcategories.move(fromOffsets: from, toOffset: to)
+                    }
+                    .onDelete { offsets in
+                        subcategories.remove(atOffsets: offsets)
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle(store.t("Subcategories", "子分類設定"))
+            .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancel", "取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Save", "儲存")) {
+                        var updated = category
+                        updated.subcategories = subcategories
+                        store.updateCategory(updated)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Wrapping Flow Layout
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x + size.width > maxWidth && x > 0 {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
+        }
+        return CGSize(width: maxWidth, height: y + rowHeight)
+    }
+    
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x + size.width > bounds.maxX && x > bounds.minX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
+        }
+    }
+}
+
+// MARK: - Edit & Add Category Sheets
 struct EditCategorySheet: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
-    
     let originalCategory: CategoryItem
     
     @State private var nameEN: String
@@ -193,32 +847,11 @@ struct EditCategorySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                // Preview
-                Section {
-                    HStack {
-                        Spacer()
-                        VStack(spacing: 8) {
-                            Image(systemName: selectedIcon)
-                                .font(.largeTitle)
-                                .frame(width: 68, height: 68)
-                                .background(CategoryColorOption.color(from: selectedColorName).opacity(0.2))
-                                .foregroundStyle(CategoryColorOption.color(from: selectedColorName))
-                                .clipShape(Circle())
-                            Text(store.language == .english ? nameEN : nameZH)
-                                .font(.headline)
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 6)
-                }
-                
-                // Name
                 Section(store.t("Category Name", "分類名稱")) {
                     TextField(store.t("Name (English)", "名稱（英文）"), text: $nameEN)
                     TextField(store.t("Name (Traditional Chinese)", "名稱（繁體中文）"), text: $nameZH)
                 }
                 
-                // Color Picker
                 Section(store.t("Color", "顏色")) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 40))], spacing: 12) {
                         ForEach(CategoryColorOption.allCases, id: \.self) { option in
@@ -230,15 +863,12 @@ struct EditCategorySheet: View {
                                         .stroke(Color.primary, lineWidth: selectedColorName == option.rawValue ? 3 : 0)
                                         .padding(-3)
                                 )
-                                .onTapGesture {
-                                    selectedColorName = option.rawValue
-                                }
+                                .onTapGesture { selectedColorName = option.rawValue }
                         }
                     }
                     .padding(.vertical, 6)
                 }
                 
-                // Icon Picker
                 Section(store.t("Icon", "圖示")) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 46))], spacing: 12) {
                         ForEach(availableIcons, id: \.self) { icon in
@@ -254,7 +884,6 @@ struct EditCategorySheet: View {
                     .padding(.vertical, 6)
                 }
                 
-                // Subcategories
                 Section(store.t("Subcategories", "子分類")) {
                     HStack {
                         TextField(store.t("Add subcategory...", "新增子分類..."), text: $newSubcategory)
@@ -265,38 +894,26 @@ struct EditCategorySheet: View {
                                 newSubcategory = ""
                             }
                         } label: {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.title3)
+                            Image(systemName: "plus.circle.fill").font(.title3)
                         }
                         .disabled(newSubcategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    
-                    if subcategories.isEmpty {
-                        Text(store.t("No subcategories yet", "暫無子分類"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(subcategories, id: \.self) { sub in
-                            HStack {
-                                Text(sub)
-                                Spacer()
-                                Button(role: .destructive) {
-                                    subcategories.removeAll { $0 == sub }
-                                } label: {
-                                    Image(systemName: "minus.circle.fill")
-                                        .foregroundStyle(.red)
-                                }
-                                .buttonStyle(.plain)
+                    ForEach(subcategories, id: \.self) { sub in
+                        HStack {
+                            Text(sub)
+                            Spacer()
+                            Button(role: .destructive) {
+                                subcategories.removeAll { $0 == sub }
+                            } label: {
+                                Image(systemName: "minus.circle.fill").foregroundStyle(.red)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
                 
-                // Delete Category
                 Section {
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
+                    Button(role: .destructive) { showDeleteConfirm = true } label: {
                         Label(store.t("Delete Category", "刪除此分類"), systemImage: "trash")
                     }
                 }
@@ -326,84 +943,6 @@ struct EditCategorySheet: View {
                 Button(store.t("Delete", "刪除"), role: .destructive) {
                     store.deleteCategory(originalCategory)
                     dismiss()
-                }
-            }
-        }
-    }
-}
-
-struct AddTransactionSheet: View {
-    @EnvironmentObject var store: BudgetStore
-    @Environment(\.dismiss) var dismiss
-    let category: CategoryItem
-    
-    @State private var amountText = ""
-    @State private var selectedAccountId: UUID?
-    @State private var selectedSubcategory = ""
-    @State private var note = ""
-    @State private var date = Date()
-    
-    var activeCurrency: String {
-        store.accountCurrency(for: selectedAccountId)
-    }
-    
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section(store.t("Amount", "金額")) {
-                    HStack {
-                        Text(activeCurrency).bold()
-                        TextField("0.00", text: $amountText)
-                            .iOSDecimalPad()
-                            .font(.title2.bold())
-                    }
-                }
-                
-                if !category.subcategories.isEmpty {
-                    Section(store.t("Subcategory", "子分類")) {
-                        Picker(store.t("Subcategory", "子分類"), selection: $selectedSubcategory) {
-                            Text(store.t("None", "無")).tag("")
-                            ForEach(category.subcategories, id: \.self) { sub in
-                                Text(sub).tag(sub)
-                            }
-                        }
-                    }
-                }
-                
-                Section(store.t("Details", "詳細資料")) {
-                    Picker(store.t("Account", "帳戶"), selection: $selectedAccountId) {
-                        ForEach(store.accounts) { acc in
-                            Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
-                        }
-                    }
-                    DatePicker(store.t("Date", "日期"), selection: $date, displayedComponents: [.date, .hourAndMinute])
-                    TextField(store.t("Note (Optional)", "備註（選填）"), text: $note)
-                }
-            }
-            .navigationTitle(category.localizedName(store.language))
-            .iOSInlineTitle()
-            .onAppear { selectedAccountId = store.accounts.first?.id }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(store.t("Cancel", "取消")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(store.t("Save", "儲存")) {
-                        if let val = Double(amountText), let accId = selectedAccountId {
-                            store.addTransaction(
-                                type: category.type,
-                                amount: val,
-                                categoryName: category.localizedName(store.language),
-                                subcategoryName: selectedSubcategory.isEmpty ? nil : selectedSubcategory,
-                                categoryIcon: category.icon,
-                                accountId: accId,
-                                note: note,
-                                date: date
-                            )
-                            dismiss()
-                        }
-                    }
-                    .disabled(Double(amountText) == nil || selectedAccountId == nil)
                 }
             }
         }
@@ -488,7 +1027,7 @@ struct AddCategorySheet: View {
     }
 }
 
-// MARK: - TAB 2: Account Menu (Centered Net Worth, Account Detail & Edit)
+// MARK: - TAB 2: Account Menu
 struct AccountsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var showTransfer = false
@@ -497,7 +1036,6 @@ struct AccountsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Centered Net Worth Header
                 Section {
                     VStack(spacing: 8) {
                         Text(store.t("Net Worth", "淨資產"))
@@ -526,8 +1064,7 @@ struct AccountsView: View {
                 }
                 .listRowBackground(Color.clear)
                 
-                // Selectable Account List
-                Section(store.t("My Accounts", "我的帳戶")) {
+                Section(store.t("My Accounts (Hold & Drag to Reorder)", "我的帳戶（長按拖曳排序）")) {
                     ForEach(store.accounts) { acc in
                         NavigationLink {
                             AccountDetailView(accountId: acc.id)
@@ -545,8 +1082,12 @@ struct AccountsView: View {
                             }
                         }
                     }
+                    .onMove { source, destination in
+                        store.moveAccounts(from: source, to: destination)
+                    }
                 }
             }
+            .ledgerSwipeGesture(store: store)
             .navigationTitle(store.t("Accounts", "帳戶"))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -561,13 +1102,13 @@ struct AccountsView: View {
     }
 }
 
-// MARK: - Account Detail View (Shows All Account Transactions + Edit Button)
 struct AccountDetailView: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
     let accountId: UUID
     
     @State private var showEditSheet = false
+    @State private var editingTransaction: TransactionRecord?
     
     var account: AccountItem? {
         store.accounts.first(where: { $0.id == accountId })
@@ -581,14 +1122,12 @@ struct AccountDetailView: View {
         Group {
             if let acc = account {
                 List {
-                    // Account Summary Card
                     Section {
                         VStack(spacing: 8) {
                             Image(systemName: acc.icon)
                                 .font(.largeTitle)
                                 .foregroundStyle(Color.accentColor)
-                            Text(acc.name)
-                                .font(.headline)
+                            Text(acc.name).font(.headline)
                             Text("\(acc.currency) \(acc.balance, specifier: "%.2f")")
                                 .font(.system(size: 30, weight: .bold, design: .rounded))
                                 .foregroundStyle(acc.balance >= 0 ? Color.primary : Color.red)
@@ -597,7 +1136,6 @@ struct AccountDetailView: View {
                         .padding(.vertical, 10)
                     }
                     
-                    // Transactions for This Account
                     Section(store.t("Transactions", "帳戶交易紀錄")) {
                         if accountTransactions.isEmpty {
                             Text(store.t("No transactions for this account yet.", "此帳戶暫無交易紀錄。"))
@@ -608,33 +1146,35 @@ struct AccountDetailView: View {
                                 let sign = (tx.type == .income || isIncomingTransfer) ? "+" : "-"
                                 let amountColor: Color = (tx.type == .income || isIncomingTransfer) ? .green : .red
                                 
-                                HStack {
-                                    Image(systemName: tx.categoryIcon)
-                                        .foregroundStyle(tx.type == .transfer ? Color.blue : amountColor)
-                                        .frame(width: 28)
-                                    
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        if tx.type == .transfer {
-                                            Text("\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))")
-                                                .font(.body.weight(.medium))
-                                        } else {
-                                            Text(tx.subcategoryName != nil ? "\(tx.categoryName) • \(tx.subcategoryName!)" : tx.categoryName)
-                                                .font(.body.weight(.medium))
+                                Button {
+                                    editingTransaction = tx
+                                } label: {
+                                    HStack {
+                                        Image(systemName: tx.categoryIcon)
+                                            .foregroundStyle(tx.type == .transfer ? Color.blue : amountColor)
+                                            .frame(width: 28)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            if tx.type == .transfer {
+                                                Text("\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))")
+                                                    .font(.body.weight(.medium))
+                                                    .foregroundStyle(Color.primary)
+                                            } else {
+                                                Text(tx.subcategoryName != nil ? "\(tx.categoryName) • \(tx.subcategoryName!)" : tx.categoryName)
+                                                    .font(.body.weight(.medium))
+                                                    .foregroundStyle(Color.primary)
+                                            }
+                                            HStack(spacing: 6) {
+                                                Text(tx.date.formatted(date: .abbreviated, time: .shortened))
+                                                if !tx.note.isEmpty { Text("• \(tx.note)") }
+                                            }
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                         }
-                                        
-                                        HStack(spacing: 6) {
-                                            Text(tx.date.formatted(date: .abbreviated, time: .shortened))
-                                            if !tx.note.isEmpty { Text("• \(tx.note)") }
-                                        }
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(sign)\(store.formatExactDecimal(tx.amount))")
+                                            .bold()
+                                            .foregroundStyle(amountColor)
                                     }
-                                    
-                                    Spacer()
-                                    
-                                    Text("\(sign)\(store.formatExactDecimal(tx.amount))")
-                                        .bold()
-                                        .foregroundStyle(amountColor)
                                 }
                             }
                             .onDelete { offsets in
@@ -649,29 +1189,23 @@ struct AccountDetailView: View {
                 .iOSInlineTitle()
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        Button(store.t("Edit", "編輯")) {
-                            showEditSheet = true
-                        }
+                        Button(store.t("Edit", "編輯")) { showEditSheet = true }
                     }
                 }
                 .sheet(isPresented: $showEditSheet) {
-                    EditAccountSheet(account: acc) {
-                        dismiss()
-                    }
+                    EditAccountSheet(account: acc) { dismiss() }
                 }
-            } else {
-                Text(store.t("Account not found", "找不到帳戶"))
-                    .foregroundStyle(.secondary)
+                .sheet(item: $editingTransaction) { tx in
+                    EditTransactionSheet(record: tx)
+                }
             }
         }
     }
 }
 
-// MARK: - Edit Account Sheet (Icon, Name, Currency, Balance)
 struct EditAccountSheet: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
-    
     let originalAccount: AccountItem
     let onDeleted: () -> Void
     
@@ -682,9 +1216,9 @@ struct EditAccountSheet: View {
     @State private var showDeleteConfirm = false
     
     let availableIcons = [
-        "building.columns.fill", "building.columns", "creditcard.fill",
-        "wallet.pass.fill", "qrcode", "banknote.fill", "dollarsign.circle.fill",
-        "iphone", "applelogo", "briefcase.fill"
+        "wave.3.right.circle.fill", "building.columns.fill", "building.columns",
+        "creditcard.fill", "wallet.pass.fill", "qrcode", "banknote.fill",
+        "dollarsign.circle.fill", "iphone", "applelogo"
     ]
     
     init(account: AccountItem, onDeleted: @escaping () -> Void) {
@@ -701,13 +1235,11 @@ struct EditAccountSheet: View {
             Form {
                 Section(store.t("Account Info", "帳戶資料")) {
                     TextField(store.t("Account Name", "帳戶名稱"), text: $name)
-                    
                     Picker(store.t("Currency", "貨幣"), selection: $currency) {
                         ForEach(BudgetStore.supportedCurrencies, id: \.self) { cur in
                             Text(cur).tag(cur)
                         }
                     }
-                    
                     HStack {
                         Text(store.t("Balance", "餘額"))
                         Spacer()
@@ -733,9 +1265,7 @@ struct EditAccountSheet: View {
                 }
                 
                 Section {
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
+                    Button(role: .destructive) { showDeleteConfirm = true } label: {
                         Label(store.t("Delete Account", "刪除此帳戶"), systemImage: "trash")
                     }
                 }
@@ -795,8 +1325,7 @@ struct TransferSheet: View {
                 }
                 HStack {
                     Text(store.accountCurrency(for: fromAccountId)).bold()
-                    TextField("0.00", text: $amountText)
-                        .iOSDecimalPad()
+                    TextField("0.00", text: $amountText).iOSDecimalPad()
                 }
                 TextField(store.t("Note (Optional)", "備註（選填）"), text: $note)
             }
@@ -842,7 +1371,7 @@ struct AddAccountSheet: View {
     @State private var balanceText = "0"
     @State private var currency = "HKD"
     @State private var icon = "building.columns.fill"
-    let icons = ["building.columns.fill", "creditcard.fill", "wallet.pass.fill", "qrcode", "banknote.fill"]
+    let icons = ["wave.3.right.circle.fill", "building.columns.fill", "creditcard.fill", "wallet.pass.fill", "qrcode", "dollarsign.circle.fill"]
     
     var body: some View {
         NavigationStack {
@@ -853,8 +1382,7 @@ struct AddAccountSheet: View {
                         Text(cur).tag(cur)
                     }
                 }
-                TextField(store.t("Initial Balance", "初始餘額"), text: $balanceText)
-                    .iOSDecimalPad()
+                TextField(store.t("Initial Balance", "初始餘額"), text: $balanceText).iOSDecimalPad()
                 Picker(store.t("Icon", "圖示"), selection: $icon) {
                     ForEach(icons, id: \.self) { ic in
                         Label(ic, systemImage: ic).tag(ic)
@@ -879,14 +1407,34 @@ struct AddAccountSheet: View {
     }
 }
 
-// MARK: - TAB 3: Transactions Menu (Exact-Decimal Calendar + Summary + Full List)
+// MARK: - TAB 3: Transactions Menu (Tap Any Record to Edit Details)
 struct TransactionsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var currentMonth = Date()
+    @State private var selectedDate: Date? = nil
+    @State private var editingTransaction: TransactionRecord? = nil
     private let calendar = Calendar.current
     
     var monthTransactions: [TransactionRecord] {
-        store.transactions.filter { calendar.isDate($0.date, equalTo: currentMonth, toGranularity: .month) }
+        store.activeLedgerTransactions
+            .filter { calendar.isDate($0.date, equalTo: currentMonth, toGranularity: .month) }
+            .sorted { $0.date > $1.date }
+    }
+    
+    var displayedTransactions: [TransactionRecord] {
+        if let selected = selectedDate {
+            return monthTransactions.filter { calendar.isDate($0.date, inSameDayAs: selected) }
+        }
+        return monthTransactions
+    }
+    
+    var groupedByDay: [(day: Date, items: [TransactionRecord])] {
+        let dict = Dictionary(grouping: displayedTransactions) { tx in
+            calendar.startOfDay(for: tx.date)
+        }
+        return dict.keys.sorted(by: >).map { day in
+            (day: day, items: dict[day] ?? [])
+        }
     }
     
     var monthIncome: Double {
@@ -900,7 +1448,6 @@ struct TransactionsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Month Switcher
                 HStack {
                     Button { changeMonth(-1) } label: { Image(systemName: "chevron.left") }
                     Spacer()
@@ -911,11 +1458,29 @@ struct TransactionsView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 
-                // Calendar Grid (Exact Unrounded Decimals)
-                CalendarMonthGrid(month: currentMonth, transactions: monthTransactions)
-                    .padding(.horizontal, 8)
+                CalendarMonthGrid(
+                    month: currentMonth,
+                    transactions: monthTransactions,
+                    selectedDate: $selectedDate
+                )
+                .padding(.horizontal, 8)
                 
-                // Bottom of Calendar: Income | Expense | Balance
+                if let selected = selectedDate {
+                    HStack {
+                        Text("\(store.t("Filtered:", "已篩選：")) \(selected.formatted(date: .abbreviated, time: .omitted))")
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.accentColor)
+                        Spacer()
+                        Button(store.t("Show All", "顯示全部")) {
+                            selectedDate = nil
+                        }
+                        .font(.caption.bold())
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.accentColor.opacity(0.1))
+                }
+                
                 HStack {
                     SummaryMetric(title: store.t("Income", "收入"), amountText: store.formatExactDecimal(monthIncome), color: .green)
                     Divider().frame(height: 32)
@@ -926,48 +1491,91 @@ struct TransactionsView: View {
                 .padding(.vertical, 10)
                 .background(Color.cardBackground)
                 
-                // Full List of All Records (Expense, Income, Transfer)
                 List {
-                    ForEach(monthTransactions) { tx in
-                        HStack {
-                            Image(systemName: tx.categoryIcon)
-                                .foregroundStyle(colorFor(tx.type))
-                                .frame(width: 28)
+                    if groupedByDay.isEmpty {
+                        Text(store.t("No records found.", "暫無紀錄。"))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(groupedByDay, id: \.day) { group in
+                            let dayInc = group.items.filter { $0.type == .income }.reduce(0) { $0 + $1.amount }
+                            let dayExp = group.items.filter { $0.type == .expense }.reduce(0) { $0 + $1.amount }
                             
-                            VStack(alignment: .leading, spacing: 2) {
-                                if tx.type == .transfer {
-                                    Text("\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))")
-                                        .font(.body.weight(.medium))
-                                } else {
-                                    Text(tx.subcategoryName != nil ? "\(tx.categoryName) • \(tx.subcategoryName!)" : tx.categoryName)
-                                        .font(.body.weight(.medium))
+                            Section {
+                                ForEach(group.items) { tx in
+                                    Button {
+                                        editingTransaction = tx
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: tx.categoryIcon)
+                                                .foregroundStyle(colorFor(tx.type))
+                                                .frame(width: 28)
+                                            
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                if tx.type == .transfer {
+                                                    Text("\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))")
+                                                        .font(.body.weight(.medium))
+                                                        .foregroundStyle(Color.primary)
+                                                } else {
+                                                    Text(tx.subcategoryName != nil ? "\(tx.categoryName) • \(tx.subcategoryName!)" : tx.categoryName)
+                                                        .font(.body.weight(.medium))
+                                                        .foregroundStyle(Color.primary)
+                                                }
+                                                
+                                                HStack(spacing: 6) {
+                                                    Text(store.accountName(for: tx.accountId))
+                                                    Text("• \(tx.date.formatted(date: .omitted, time: .shortened))")
+                                                    if !tx.note.isEmpty { Text("• \(tx.note)") }
+                                                }
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            }
+                                            
+                                            Spacer()
+                                            
+                                            Text("\(tx.type == .expense ? "-" : (tx.type == .income ? "+" : ""))\(store.formatExactDecimal(tx.amount))")
+                                                .bold()
+                                                .foregroundStyle(colorFor(tx.type))
+                                        }
+                                    }
                                 }
-                                
-                                HStack(spacing: 6) {
-                                    Text(tx.date.formatted(date: .abbreviated, time: .shortened))
-                                    if !tx.note.isEmpty { Text("• \(tx.note)") }
+                                .onDelete { offsets in
+                                    for idx in offsets {
+                                        store.deleteTransaction(group.items[idx])
+                                    }
                                 }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            } header: {
+                                HStack {
+                                    Text(group.day.formatted(date: .abbreviated, time: .omitted))
+                                        .font(.caption.bold())
+                                    Spacer()
+                                    if dayInc > 0 {
+                                        Text("+\(store.formatExactDecimal(dayInc))")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.green)
+                                    }
+                                    if dayExp > 0 {
+                                        Text("-\(store.formatExactDecimal(dayExp))")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.red)
+                                    }
+                                }
                             }
-                            
-                            Spacer()
-                            
-                            Text("\(tx.type == .expense ? "-" : (tx.type == .income ? "+" : ""))\(store.formatExactDecimal(tx.amount))")
-                                .bold()
-                                .foregroundStyle(colorFor(tx.type))
-                        }
-                    }
-                    .onDelete { offsets in
-                        for idx in offsets {
-                            store.deleteTransaction(monthTransactions[idx])
                         }
                     }
                 }
                 .listStyle(.plain)
             }
+            .ledgerSwipeGesture(store: store)
             .navigationTitle(store.t("Transactions", "收支明細"))
             .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    LedgerBanner()
+                }
+            }
+            .sheet(item: $editingTransaction) { tx in
+                EditTransactionSheet(record: tx)
+            }
         }
     }
     
@@ -982,6 +1590,7 @@ struct TransactionsView: View {
     func changeMonth(_ delta: Int) {
         if let newDate = calendar.date(byAdding: .month, value: delta, to: currentMonth) {
             currentMonth = newDate
+            selectedDate = nil
         }
     }
     
@@ -989,6 +1598,151 @@ struct TransactionsView: View {
         let df = DateFormatter()
         df.dateFormat = store.language == .english ? "MMMM yyyy" : "yyyy年 M月"
         return df.string(from: date)
+    }
+}
+
+// MARK: - Edit Transaction Detail Sheet
+struct EditTransactionSheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    let originalRecord: TransactionRecord
+    
+    @State private var amountText: String
+    @State private var selectedCategoryName: String
+    @State private var selectedCategoryIcon: String
+    @State private var selectedSubcategory: String
+    @State private var accountId: UUID
+    @State private var toAccountId: UUID?
+    @State private var date: Date
+    @State private var note: String
+    @State private var showDeleteConfirm = false
+    
+    init(record: TransactionRecord) {
+        self.originalRecord = record
+        _amountText = State(initialValue: BudgetStore.shared.formatExactDecimal(record.amount))
+        _selectedCategoryName = State(initialValue: record.categoryName)
+        _selectedCategoryIcon = State(initialValue: record.categoryIcon)
+        _selectedSubcategory = State(initialValue: record.subcategoryName ?? "")
+        _accountId = State(initialValue: record.accountId)
+        _toAccountId = State(initialValue: record.toAccountId)
+        _date = State(initialValue: record.date)
+        _note = State(initialValue: record.note)
+    }
+    
+    var matchingCategories: [CategoryItem] {
+        store.categories.filter { $0.type == originalRecord.type }
+    }
+    
+    var activeCategory: CategoryItem? {
+        matchingCategories.first(where: {
+            $0.nameEN == selectedCategoryName || $0.nameZH == selectedCategoryName
+        })
+    }
+    
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(store.t("Amount", "金額")) {
+                    HStack {
+                        Text(store.accountCurrency(for: accountId)).bold()
+                        TextField("0.00", text: $amountText)
+                            .iOSDecimalPad()
+                            .font(.title3.bold())
+                    }
+                }
+                
+                if originalRecord.type == .transfer {
+                    Section(store.t("Transfer Accounts", "轉帳帳戶")) {
+                        Picker(store.t("From Account", "轉出帳戶"), selection: $accountId) {
+                            ForEach(store.accounts) { acc in
+                                Text(acc.name).tag(acc.id)
+                            }
+                        }
+                        Picker(store.t("To Account", "轉入帳戶"), selection: $toAccountId) {
+                            ForEach(store.accounts) { acc in
+                                Text(acc.name).tag(Optional(acc.id))
+                            }
+                        }
+                    }
+                } else {
+                    Section(store.t("Category & Account", "分類與帳戶")) {
+                        Picker(store.t("Category", "分類"), selection: $selectedCategoryName) {
+                            ForEach(matchingCategories) { cat in
+                                Label(cat.localizedName(store.language), systemImage: cat.icon)
+                                    .tag(cat.localizedName(store.language))
+                            }
+                        }
+                        .onChange(of: selectedCategoryName) { _, newName in
+                            if let cat = matchingCategories.first(where: { $0.localizedName(store.language) == newName }) {
+                                selectedCategoryIcon = cat.icon
+                                if !cat.subcategories.contains(selectedSubcategory) {
+                                    selectedSubcategory = ""
+                                }
+                            }
+                        }
+                        
+                        if let subs = activeCategory?.subcategories, !subs.isEmpty {
+                            Picker(store.t("Subcategory", "子分類"), selection: $selectedSubcategory) {
+                                Text(store.t("None", "無")).tag("")
+                                ForEach(subs, id: \.self) { sub in
+                                    Text(sub).tag(sub)
+                                }
+                            }
+                        }
+                        
+                        Picker(store.t("Account", "帳戶"), selection: $accountId) {
+                            ForEach(store.accounts) { acc in
+                                Text("\(acc.name) (\(acc.currency))").tag(acc.id)
+                            }
+                        }
+                    }
+                }
+                
+                Section(store.t("Date & Note", "日期與備註")) {
+                    DatePicker(store.t("Date", "日期"), selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    TextField(store.t("Note", "備註"), text: $note)
+                }
+                
+                Section {
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Label(store.t("Delete Record", "刪除此紀錄"), systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(store.t("Edit Record", "編輯紀錄"))
+            .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancel", "取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Save", "儲存")) {
+                        guard let val = Double(amountText), val > 0 else { return }
+                        var updated = originalRecord
+                        updated.amount = val
+                        updated.categoryName = selectedCategoryName
+                        updated.categoryIcon = selectedCategoryIcon
+                        updated.subcategoryName = selectedSubcategory.isEmpty ? nil : selectedSubcategory
+                        updated.accountId = accountId
+                        updated.toAccountId = (originalRecord.type == .transfer) ? toAccountId : nil
+                        updated.date = date
+                        updated.note = note
+                        store.updateTransaction(originalRecord, with: updated)
+                        dismiss()
+                    }
+                    .disabled(Double(amountText) == nil || (Double(amountText) ?? 0) <= 0 || (originalRecord.type == .transfer && accountId == toAccountId))
+                }
+            }
+            .alert(store.t("Delete this record?", "確定刪除此紀錄？"), isPresented: $showDeleteConfirm) {
+                Button(store.t("Cancel", "取消"), role: .cancel) {}
+                Button(store.t("Delete", "刪除"), role: .destructive) {
+                    store.deleteTransaction(originalRecord)
+                    dismiss()
+                }
+            }
+        }
     }
 }
 
@@ -1014,6 +1768,8 @@ struct CalendarMonthGrid: View {
     @EnvironmentObject var store: BudgetStore
     let month: Date
     let transactions: [TransactionRecord]
+    @Binding var selectedDate: Date?
+    
     private let calendar = Calendar.current
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
     
@@ -1045,6 +1801,7 @@ struct CalendarMonthGrid: View {
                         let dayTxs = transactions.filter { calendar.isDate($0.date, inSameDayAs: date) }
                         let inc = dayTxs.filter { $0.type == .income }.reduce(0) { $0 + $1.amount }
                         let exp = dayTxs.filter { $0.type == .expense }.reduce(0) { $0 + $1.amount }
+                        let isSelected = selectedDate != nil && calendar.isDate(date, inSameDayAs: selectedDate!)
                         
                         VStack(spacing: 1) {
                             Text("\(calendar.component(.day, from: date))")
@@ -1066,8 +1823,20 @@ struct CalendarMonthGrid: View {
                         }
                         .frame(height: 40, alignment: .top)
                         .frame(maxWidth: .infinity)
-                        .background(calendar.isDateInToday(date) ? Color.accentColor.opacity(0.15) : Color.clear)
+                        .background(
+                            isSelected
+                            ? Color.accentColor.opacity(0.35)
+                            : (calendar.isDateInToday(date) ? Color.accentColor.opacity(0.12) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                        )
                         .cornerRadius(6)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            selectedDate = isSelected ? nil : date
+                        }
                     } else {
                         Color.clear.frame(height: 40)
                     }
@@ -1077,14 +1846,16 @@ struct CalendarMonthGrid: View {
     }
 }
 
-// MARK: - TAB 4: Settings Menu
+// MARK: - TAB 4: Settings Menu (ShortcutsLink + HK Auto-Tracking Guide)
 struct SettingsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var showResetAlert = false
+    @State private var showShortcutGuide = false
+    @State private var newLedgerName = ""
     
     var currentMonthExpense: Double {
         let cal = Calendar.current
-        return store.transactions
+        return store.activeLedgerTransactions
             .filter { $0.type == .expense && cal.isDate($0.date, equalTo: Date(), toGranularity: .month) }
             .reduce(0) { $0 + $1.amount }
     }
@@ -1116,39 +1887,130 @@ struct SettingsView: View {
                 }
                 
                 Section(store.t("Monthly Budget", "每月預算")) {
-                    HStack {
-                        Text(store.t("Target Limit", "預算上限"))
-                        Spacer()
-                        TextField("10000", value: $store.monthlyBudget, format: .number)
-                            .iOSDecimalPad()
-                            .multilineTextAlignment(.trailing)
-                            .onChange(of: store.monthlyBudget) { _, _ in store.save() }
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        ProgressView(value: min(currentMonthExpense, store.monthlyBudget), total: max(store.monthlyBudget, 1))
-                            .tint(currentMonthExpense > store.monthlyBudget ? .red : .green)
-                        Text("\(store.t("Spent this month:", "本月已支出：")) \(store.currency) \(store.formatExactDecimal(currentMonthExpense)) / \(store.formatExactDecimal(store.monthlyBudget))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    Toggle(store.t("Enable Monthly Budget", "啟用每月預算"), isOn: $store.isMonthlyBudgetEnabled)
+                        .onChange(of: store.isMonthlyBudgetEnabled) { _, _ in store.save() }
+                    
+                    if store.isMonthlyBudgetEnabled {
+                        HStack {
+                            Text(store.t("Target Limit", "預算上限"))
+                            Spacer()
+                            TextField("10000", value: $store.monthlyBudget, format: .number)
+                                .iOSDecimalPad()
+                                .multilineTextAlignment(.trailing)
+                                .onChange(of: store.monthlyBudget) { _, _ in store.save() }
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: min(currentMonthExpense, store.monthlyBudget), total: max(store.monthlyBudget, 1))
+                                .tint(currentMonthExpense > store.monthlyBudget ? .red : .green)
+                            Text("\(store.t("Spent this month:", "本月已支出：")) \(store.currency) \(store.formatExactDecimal(currentMonthExpense)) / \(store.formatExactDecimal(store.monthlyBudget))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 
-                Section(store.t("Data & Shortcuts", "資料與捷徑")) {
+                // Apple Shortcuts & HK Auto-Tracking Section
+                Section(store.t("Apple Shortcuts & Auto-Tracking", "Apple 捷徑與自動記帳")) {
+                    HStack {
+                        Spacer()
+                        ShortcutsLink()
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+                    
+                    Button {
+                        showShortcutGuide = true
+                    } label: {
+                        Label(store.t("Setup Octopus / AlipayHK / HSBC / PayMe", "設定八達通 / AlipayHK / HSBC / PayMe 自動記帳"), systemImage: "wand.and.stars")
+                    }
+                }
+                
+                Section(store.t("Ledgers (Swipe Left/Right to Switch)", "帳本管理（左右滑動切換）")) {
+                    ForEach(store.ledgers) { ledger in
+                        HStack {
+                            Label(ledger.name, systemImage: ledger.icon)
+                            Spacer()
+                            if ledger.id == store.activeLedgerId {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.activeLedgerId = ledger.id
+                            store.save()
+                        }
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            store.deleteLedger(store.ledgers[idx])
+                        }
+                    }
+                    
+                    HStack {
+                        TextField(store.t("New ledger name...", "新增帳本名稱..."), text: $newLedgerName)
+                        Button {
+                            store.addLedger(name: newLedgerName)
+                            newLedgerName = ""
+                        } label: {
+                            Image(systemName: "plus.circle.fill").font(.title3)
+                        }
+                        .disabled(newLedgerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                
+                Section(store.t("Data", "資料管理")) {
                     ShareLink(item: store.exportCSV(), preview: SharePreview("BudgetExport.csv")) {
                         Label(store.t("Export Transactions (CSV)", "匯出收支紀錄 (CSV)"), systemImage: "square.and.arrow.up")
                     }
                     
-                    Button(role: .destructive) {
-                        showResetAlert = true
-                    } label: {
+                    Button(role: .destructive) { showResetAlert = true } label: {
                         Label(store.t("Reset All Data", "重設所有資料"), systemImage: "trash")
                     }
                 }
             }
             .navigationTitle(store.t("Settings", "設定"))
+            .sheet(isPresented: $showShortcutGuide) {
+                AutoTrackingGuideSheet()
+            }
             .alert(store.t("Reset all data?", "確定重設所有資料？"), isPresented: $showResetAlert) {
                 Button(store.t("Cancel", "取消"), role: .cancel) {}
                 Button(store.t("Reset", "重設"), role: .destructive) { store.resetAllData() }
+            }
+        }
+    }
+}
+
+// MARK: - HK Auto-Tracking Setup Guide Sheet
+struct AutoTrackingGuideSheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    
+    var body: some View {
+        NavigationStack {
+            List {
+                Section(store.t("1. Apple Pay & Octopus (100% Automatic)", "1. Apple Pay 及八達通（全自動）")) {
+                    Text(store.t(
+                        "1. Open Apple Shortcuts → Automation → Tap (+).\n2. Choose 'Transaction'.\n3. Select your Apple Pay Octopus & bank cards → select 'Run Immediately'.\n4. Add action: 'Auto Log Apple Pay / Octopus'.\n5. Map Amount → Shortcut Input (Amount), Merchant → Shortcut Input (Merchant), Card → Shortcut Input (Card or Pass).\n\nNow tapping Octopus on KMB/MTR ($3.4) logs automatically under Transport!",
+                        "1. 開啟 Apple「捷徑」→「自動化」→ 點擊（+）。\n2. 選擇「交易」。\n3. 選擇八達通及銀行卡 → 選取「立即執行」。\n4. 新增動作：「Auto Log Apple Pay / Octopus」。\n5. 將 Amount 設為 Shortcut Input (金額)、Merchant 設為 (商戶)、Card 設為 (卡片)。\n\n以後搭巴士（$3.4）或港鐵拍八達通即會自動記錄至交通分類！"
+                    ))
+                    .font(.subheadline)
+                }
+                
+                Section(store.t("2. HSBC / PayMe / AlipayHK (via SMS / Email Alerts)", "2. HSBC / PayMe / AlipayHK（經短訊/電郵通知自動記錄）")) {
+                    Text(store.t(
+                        "Because iOS blocks automations from app push notifications, enable SMS or Email transaction alerts in HSBC/PayMe/AlipayHK:\n\n1. Open Shortcuts → Automation → (+).\n2. Choose 'Message' (or 'Email') → filter by Sender (e.g., HSBC) or 'Message Contains' (e.g., HKD).\n3. Select 'Run Immediately'.\n4. Add action: 'Auto Log from Payment Alert'.\n5. Set Alert Text → Shortcut Input, and Source App → HSBC / PayMe / AlipayHK.",
+                        "由於 iOS 系統限制無法直接以 App 推送通知觸發自動化，建議在銀行/電子錢包開啟短訊或電郵交易提示：\n\n1. 開啟「捷徑」→「自動化」→（+）。\n2. 選擇「訊息」（或「電郵」）→ 篩選寄件人（如 HSBC）或內容包含「HKD」。\n3. 選取「立即執行」。\n4. 新增動作：「Auto Log from Payment Alert」。\n5. 將 Alert Text 設為 Shortcut Input，Source App 填寫 HSBC / PayMe / AlipayHK。"
+                    ))
+                    .font(.subheadline)
+                }
+            }
+            .navigationTitle(store.t("Auto-Tracking Guide", "自動記帳設定教學"))
+            .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Done", "完成")) { dismiss() }
+                }
             }
         }
     }

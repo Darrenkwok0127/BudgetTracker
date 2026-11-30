@@ -61,6 +61,12 @@ enum TransactionType: String, Codable, CaseIterable {
     case transfer
 }
 
+struct LedgerItem: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var icon: String
+}
+
 struct CategoryItem: Identifiable, Codable, Hashable {
     var id = UUID()
     var nameEN: String
@@ -69,6 +75,7 @@ struct CategoryItem: Identifiable, Codable, Hashable {
     var type: TransactionType
     var colorName: String
     var subcategories: [String]
+    var lastUsedAccountId: UUID?
     
     var displayColor: Color {
         CategoryColorOption.color(from: colorName)
@@ -78,7 +85,16 @@ struct CategoryItem: Identifiable, Codable, Hashable {
         lang == .english ? nameEN : nameZH
     }
     
-    init(id: UUID = UUID(), nameEN: String, nameZH: String, icon: String, type: TransactionType, colorName: String? = nil, subcategories: [String] = []) {
+    init(
+        id: UUID = UUID(),
+        nameEN: String,
+        nameZH: String,
+        icon: String,
+        type: TransactionType,
+        colorName: String? = nil,
+        subcategories: [String] = [],
+        lastUsedAccountId: UUID? = nil
+    ) {
         self.id = id
         self.nameEN = nameEN
         self.nameZH = nameZH
@@ -86,11 +102,11 @@ struct CategoryItem: Identifiable, Codable, Hashable {
         self.type = type
         self.colorName = colorName ?? (type == .expense ? "red" : "green")
         self.subcategories = subcategories
+        self.lastUsedAccountId = lastUsedAccountId
     }
     
-    // Backward-compatible decoding so old saved data still loads
     enum CodingKeys: String, CodingKey {
-        case id, nameEN, nameZH, icon, type, colorName, subcategories
+        case id, nameEN, nameZH, icon, type, colorName, subcategories, lastUsedAccountId
     }
     
     init(from decoder: Decoder) throws {
@@ -102,6 +118,7 @@ struct CategoryItem: Identifiable, Codable, Hashable {
         type = try c.decode(TransactionType.self, forKey: .type)
         colorName = try c.decodeIfPresent(String.self, forKey: .colorName) ?? (type == .expense ? "red" : "green")
         subcategories = try c.decodeIfPresent([String].self, forKey: .subcategories) ?? []
+        lastUsedAccountId = try c.decodeIfPresent(UUID.self, forKey: .lastUsedAccountId)
     }
 }
 
@@ -144,9 +161,22 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
     var categoryIcon: String
     var accountId: UUID
     var toAccountId: UUID?
+    var ledgerId: UUID?
     var note: String
     
-    init(id: UUID = UUID(), type: TransactionType, amount: Double, date: Date, categoryName: String, subcategoryName: String? = nil, categoryIcon: String, accountId: UUID, toAccountId: UUID? = nil, note: String) {
+    init(
+        id: UUID = UUID(),
+        type: TransactionType,
+        amount: Double,
+        date: Date,
+        categoryName: String,
+        subcategoryName: String? = nil,
+        categoryIcon: String,
+        accountId: UUID,
+        toAccountId: UUID? = nil,
+        ledgerId: UUID? = nil,
+        note: String
+    ) {
         self.id = id
         self.type = type
         self.amount = amount
@@ -156,11 +186,12 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
         self.categoryIcon = categoryIcon
         self.accountId = accountId
         self.toAccountId = toAccountId
+        self.ledgerId = ledgerId
         self.note = note
     }
     
     enum CodingKeys: String, CodingKey {
-        case id, type, amount, date, categoryName, subcategoryName, categoryIcon, accountId, toAccountId, note
+        case id, type, amount, date, categoryName, subcategoryName, categoryIcon, accountId, toAccountId, ledgerId, note
     }
     
     init(from decoder: Decoder) throws {
@@ -174,6 +205,7 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
         categoryIcon = try c.decode(String.self, forKey: .categoryIcon)
         accountId = try c.decode(UUID.self, forKey: .accountId)
         toAccountId = try c.decodeIfPresent(UUID.self, forKey: .toAccountId)
+        ledgerId = try c.decodeIfPresent(UUID.self, forKey: .ledgerId)
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 }
@@ -183,10 +215,13 @@ struct SavedAppData: Codable {
     var categories: [CategoryItem]
     var accounts: [AccountItem]
     var transactions: [TransactionRecord]
+    var ledgers: [LedgerItem]?
+    var activeLedgerId: UUID?
     var language: AppLanguage
     var theme: AppTheme
     var currency: String
     var monthlyBudget: Double
+    var isMonthlyBudgetEnabled: Bool?
 }
 
 class BudgetStore: ObservableObject {
@@ -196,10 +231,13 @@ class BudgetStore: ObservableObject {
     @Published var categories: [CategoryItem] = []
     @Published var accounts: [AccountItem] = []
     @Published var transactions: [TransactionRecord] = []
+    @Published var ledgers: [LedgerItem] = []
+    @Published var activeLedgerId: UUID = UUID()
     @Published var language: AppLanguage = .english
     @Published var theme: AppTheme = .system
     @Published var currency: String = "HKD"
     @Published var monthlyBudget: Double = 10000
+    @Published var isMonthlyBudgetEnabled: Bool = true
     
     private let fileURL: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -214,8 +252,58 @@ class BudgetStore: ObservableObject {
         accounts.reduce(0) { $0 + $1.balance }
     }
     
-    // MARK: - Transactions
-    func addTransaction(type: TransactionType, amount: Double, categoryName: String, subcategoryName: String? = nil, categoryIcon: String, accountId: UUID, toAccountId: UUID? = nil, note: String = "", date: Date = Date()) {
+    var activeLedger: LedgerItem? {
+        ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
+    }
+    
+    var activeLedgerTransactions: [TransactionRecord] {
+        let defaultId = ledgers.first?.id
+        return transactions.filter { tx in
+            let txLedger = tx.ledgerId ?? defaultId
+            return txLedger == activeLedgerId
+        }
+    }
+    
+    // MARK: - Ledgers (Swipe Left/Right)
+    func switchLedger(direction: Int) {
+        guard ledgers.count > 1,
+              let idx = ledgers.firstIndex(where: { $0.id == activeLedgerId }) else { return }
+        let nextIdx = (idx + direction + ledgers.count) % ledgers.count
+        activeLedgerId = ledgers[nextIdx].id
+        save()
+    }
+    
+    func addLedger(name: String, icon: String = "book.closed.fill") {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let ledger = LedgerItem(name: trimmed, icon: icon)
+        ledgers.append(ledger)
+        activeLedgerId = ledger.id
+        save()
+    }
+    
+    func deleteLedger(_ ledger: LedgerItem) {
+        guard ledgers.count > 1 else { return }
+        ledgers.removeAll { $0.id == ledger.id }
+        if activeLedgerId == ledger.id, let first = ledgers.first {
+            activeLedgerId = first.id
+        }
+        save()
+    }
+    
+    // MARK: - Transactions (Add, Update, Delete)
+    func addTransaction(
+        type: TransactionType,
+        amount: Double,
+        categoryName: String,
+        subcategoryName: String? = nil,
+        categoryIcon: String,
+        accountId: UUID,
+        toAccountId: UUID? = nil,
+        note: String = "",
+        date: Date = Date(),
+        categoryId: UUID? = nil
+    ) {
         guard amount > 0 else { return }
         
         let cleanSub = (subcategoryName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? subcategoryName : nil
@@ -229,48 +317,115 @@ class BudgetStore: ObservableObject {
             categoryIcon: categoryIcon,
             accountId: accountId,
             toAccountId: toAccountId,
+            ledgerId: activeLedgerId,
             note: note
         )
         transactions.insert(record, at: 0)
         
-        if let idx = accounts.firstIndex(where: { $0.id == accountId }) {
-            switch type {
-            case .expense:
-                accounts[idx].balance -= amount
-            case .income:
-                accounts[idx].balance += amount
-            case .transfer:
-                accounts[idx].balance -= amount
-                if let toId = toAccountId, let toIdx = accounts.firstIndex(where: { $0.id == toId }) {
-                    accounts[toIdx].balance += amount
-                }
-            }
+        if let catId = categoryId, let catIdx = categories.firstIndex(where: { $0.id == catId }) {
+            categories[catIdx].lastUsedAccountId = accountId
         }
+        
+        applyBalanceImpact(for: record, reverse: false)
+        save()
+    }
+    
+    func updateTransaction(_ original: TransactionRecord, with updated: TransactionRecord) {
+        guard updated.amount > 0,
+              let idx = transactions.firstIndex(where: { $0.id == original.id }) else { return }
+        
+        // Reverse old balance effect, then apply new balance effect
+        applyBalanceImpact(for: original, reverse: true)
+        transactions[idx] = updated
+        applyBalanceImpact(for: updated, reverse: false)
         save()
     }
     
     func deleteTransaction(_ record: TransactionRecord) {
-        if let idx = accounts.firstIndex(where: { $0.id == record.accountId }) {
-            switch record.type {
-            case .expense:
-                accounts[idx].balance += record.amount
-            case .income:
-                accounts[idx].balance -= record.amount
-            case .transfer:
-                accounts[idx].balance += record.amount
-                if let toId = record.toAccountId, let toIdx = accounts.firstIndex(where: { $0.id == toId }) {
-                    accounts[toIdx].balance -= record.amount
-                }
-            }
-        }
+        applyBalanceImpact(for: record, reverse: true)
         transactions.removeAll { $0.id == record.id }
         save()
     }
     
+    private func applyBalanceImpact(for record: TransactionRecord, reverse: Bool) {
+        let sign: Double = reverse ? -1.0 : 1.0
+        if let idx = accounts.firstIndex(where: { $0.id == record.accountId }) {
+            switch record.type {
+            case .expense:
+                accounts[idx].balance -= record.amount * sign
+            case .income:
+                accounts[idx].balance += record.amount * sign
+            case .transfer:
+                accounts[idx].balance -= record.amount * sign
+                if let toId = record.toAccountId, let toIdx = accounts.firstIndex(where: { $0.id == toId }) {
+                    accounts[toIdx].balance += record.amount * sign
+                }
+            }
+        }
+    }
+    
     func transactions(for accountId: UUID) -> [TransactionRecord] {
-        transactions
+        activeLedgerTransactions
             .filter { $0.accountId == accountId || $0.toAccountId == accountId }
             .sorted { $0.date > $1.date }
+    }
+    
+    // MARK: - Smart HK Auto-Detection for Shortcuts (Octopus, AlipayHK, HSBC, PayMe)
+    func parseAmount(from text: String) -> Double? {
+        // Matches patterns like HK$3.40, HKD 50, $12.5, 3.40
+        let patterns = [
+            "(?:HK\\$|HKD|USD|\\$)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)",
+            "([0-9]+(?:,[0-9]{3})*\\.[0-9]{1,2})",
+            "([0-9]+(?:\\.[0-9]+)?)"
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
+                let nsText = text as NSString
+                let range = NSRange(location: 0, length: nsText.length)
+                if let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1 {
+                    let numStr = nsText.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
+                    if let val = Double(numStr), val > 0 {
+                        return val
+                    }
+                }
+            }
+        }
+        return nil
+    }
+    
+    func smartMatchAccount(sourceHint: String, text: String) -> AccountItem? {
+        let combined = (sourceHint + " " + text).lowercased()
+        let keywordPairs: [(keywords: [String], accountMatches: [String])] = [
+            (["octopus", "八達通"], ["octopus", "八達通"]),
+            (["alipay", "支付寶"], ["alipay", "支付寶"]),
+            (["payme"], ["payme"]),
+            (["hsbc", "匯豐"], ["hsbc", "匯豐", "bank"]),
+            (["apple pay", "visa", "mastercard", "credit"], ["credit", "card", "信用卡"])
+        ]
+        for pair in keywordPairs {
+            if pair.keywords.contains(where: { combined.contains($0) }) {
+                if let acc = accounts.first(where: { acc in
+                    pair.accountMatches.contains(where: { acc.name.lowercased().contains($0) })
+                }) {
+                    return acc
+                }
+            }
+        }
+        return accounts.first(where: { $0.name.localizedCaseInsensitiveContains(sourceHint) }) ?? accounts.first
+    }
+    
+    func smartMatchCategory(merchantOrText: String) -> CategoryItem? {
+        let lower = merchantOrText.lowercased()
+        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "港鐵", "巴士", "小巴", "八達通"]
+        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "餐", "茶記", "咖啡"]
+        
+        if transportKeys.contains(where: { lower.contains($0) }) {
+            return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通")) })
+        }
+        if foodKeys.contains(where: { lower.contains($0) }) {
+            return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("food") || $0.nameZH.contains("餐飲")) })
+        }
+        return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("shop") || $0.nameZH.contains("購物")) }) ?? categories.first(where: { $0.type == .expense })
     }
     
     // MARK: - Categories
@@ -300,6 +455,16 @@ class BudgetStore: ObservableObject {
         save()
     }
     
+    func moveCategory(fromId: UUID, toId: UUID) {
+        guard fromId != toId,
+              let fromIdx = categories.firstIndex(where: { $0.id == fromId }),
+              let toIdx = categories.firstIndex(where: { $0.id == toId }),
+              categories[fromIdx].type == categories[toIdx].type else { return }
+        let item = categories.remove(at: fromIdx)
+        categories.insert(item, at: toIdx)
+        save()
+    }
+    
     // MARK: - Accounts
     func addAccount(name: String, icon: String, initialBalance: Double, currency: String? = nil) {
         accounts.append(AccountItem(name: name, icon: icon, balance: initialBalance, currency: currency ?? self.currency))
@@ -318,14 +483,37 @@ class BudgetStore: ObservableObject {
         save()
     }
     
+    func moveAccounts(from source: IndexSet, to destination: Int) {
+        accounts.move(fromOffsets: source, toOffset: destination)
+        save()
+    }
+    
     func accountName(for id: UUID?) -> String {
         guard let id = id, let acc = accounts.first(where: { $0.id == id }) else { return "-" }
         return acc.name
     }
     
+    func accountIcon(for id: UUID?) -> String {
+        guard let id = id, let acc = accounts.first(where: { $0.id == id }) else { return "creditcard.fill" }
+        return acc.icon
+    }
+    
     func accountCurrency(for id: UUID?) -> String {
         guard let id = id, let acc = accounts.first(where: { $0.id == id }) else { return currency }
         return acc.currency
+    }
+    
+    func currencySymbol(for code: String) -> String {
+        switch code {
+        case "HKD": return "HK$"
+        case "USD": return "US$"
+        case "TWD": return "NT$"
+        case "CNY": return "¥"
+        case "JPY": return "¥"
+        case "EUR": return "€"
+        case "GBP": return "£"
+        default: return code + " "
+        }
     }
     
     // MARK: - Exact Decimal Formatting (No Rounding)
@@ -340,12 +528,13 @@ class BudgetStore: ObservableObject {
     
     // MARK: - Export & Reset
     func exportCSV() -> String {
-        var csv = "Date,Type,Category,Subcategory,Account,ToAccount,Amount,Currency,Note\n"
+        var csv = "Date,Ledger,Type,Category,Subcategory,Account,ToAccount,Amount,Currency,Note\n"
         let df = ISO8601DateFormatter()
         for tx in transactions {
             let sub = tx.subcategoryName ?? ""
             let cur = accountCurrency(for: tx.accountId)
-            let line = "\(df.string(from: tx.date)),\(tx.type.rawValue),\(tx.categoryName),\(sub),\(accountName(for: tx.accountId)),\(accountName(for: tx.toAccountId)),\(formatExactDecimal(tx.amount)),\(cur),\"\(tx.note.replacingOccurrences(of: "\"", with: "\"\""))\"\n"
+            let ledgerName = ledgers.first(where: { $0.id == tx.ledgerId })?.name ?? (ledgers.first?.name ?? "Personal")
+            let line = "\(df.string(from: tx.date)),\(ledgerName),\(tx.type.rawValue),\(tx.categoryName),\(sub),\(accountName(for: tx.accountId)),\(accountName(for: tx.toAccountId)),\(formatExactDecimal(tx.amount)),\(cur),\"\(tx.note.replacingOccurrences(of: "\"", with: "\"\""))\"\n"
             csv.append(line)
         }
         return csv
@@ -363,10 +552,13 @@ class BudgetStore: ObservableObject {
             categories: categories,
             accounts: accounts,
             transactions: transactions,
+            ledgers: ledgers,
+            activeLedgerId: activeLedgerId,
             language: language,
             theme: theme,
             currency: currency,
-            monthlyBudget: monthlyBudget
+            monthlyBudget: monthlyBudget,
+            isMonthlyBudgetEnabled: isMonthlyBudgetEnabled
         )
         if let encoded = try? JSONEncoder().encode(data) {
             try? encoded.write(to: fileURL, options: .atomic)
@@ -383,38 +575,52 @@ class BudgetStore: ObservableObject {
             self.theme = decoded.theme
             self.currency = decoded.currency
             self.monthlyBudget = decoded.monthlyBudget
+            self.isMonthlyBudgetEnabled = decoded.isMonthlyBudgetEnabled ?? true
+            
+            if let savedLedgers = decoded.ledgers, !savedLedgers.isEmpty {
+                self.ledgers = savedLedgers
+                self.activeLedgerId = decoded.activeLedgerId ?? savedLedgers[0].id
+            } else {
+                setupDefaultLedgers()
+            }
         } else {
             setupDefaultData()
             save()
         }
     }
     
+    private func setupDefaultLedgers() {
+        let personal = LedgerItem(name: "Personal", icon: "person.fill")
+        let travel = LedgerItem(name: "Travel / Work", icon: "airplane")
+        ledgers = [personal, travel]
+        activeLedgerId = personal.id
+    }
+    
     private func setupDefaultData() {
+        setupDefaultLedgers()
         categories = [
-            // Expenses
-            CategoryItem(nameEN: "Food & Drink", nameZH: "餐飲", icon: "fork.knife", type: .expense, colorName: "orange", subcategories: ["Breakfast", "Lunch", "Dinner", "Coffee"]),
+            CategoryItem(nameEN: "Food & Drink", nameZH: "餐飲", icon: "fork.knife", type: .expense, colorName: "orange", subcategories: ["早餐", "晏晝", "夜晚飯", "嘢飲 🧃", "甜品", "小食"]),
             CategoryItem(nameEN: "Transport", nameZH: "交通", icon: "tram.fill", type: .expense, colorName: "blue", subcategories: ["MTR", "Bus", "Taxi"]),
             CategoryItem(nameEN: "Health", nameZH: "醫療健康", icon: "heart.fill", type: .expense, colorName: "red"),
             CategoryItem(nameEN: "Tax", nameZH: "稅務", icon: "doc.text.fill", type: .expense, colorName: "purple"),
             CategoryItem(nameEN: "Shopping", nameZH: "購物", icon: "bag.fill", type: .expense, colorName: "pink"),
             CategoryItem(nameEN: "Bills", nameZH: "帳單", icon: "bolt.fill", type: .expense, colorName: "yellow"),
-            // Income
             CategoryItem(nameEN: "Salary", nameZH: "薪金", icon: "banknote.fill", type: .income, colorName: "green"),
             CategoryItem(nameEN: "Bonus", nameZH: "獎金", icon: "gift.fill", type: .income, colorName: "mint"),
             CategoryItem(nameEN: "Investment", nameZH: "投資", icon: "chart.line.uptrend.xyaxis", type: .income, colorName: "teal"),
             CategoryItem(nameEN: "Side Hustle", nameZH: "兼職", icon: "briefcase.fill", type: .income, colorName: "indigo")
         ]
         accounts = [
-            AccountItem(name: "Bank Account 1", icon: "building.columns.fill", balance: 15000, currency: "HKD"),
-            AccountItem(name: "Bank Account 2", icon: "building.columns", balance: 5000, currency: "HKD"),
+            AccountItem(name: "Octopus", icon: "wave.3.right.circle.fill", balance: 300, currency: "HKD"),
+            AccountItem(name: "HSBC Bank", icon: "building.columns.fill", balance: 15000, currency: "HKD"),
+            AccountItem(name: "PayMe", icon: "dollarsign.circle.fill", balance: 1000, currency: "HKD"),
+            AccountItem(name: "AlipayHK", icon: "qrcode", balance: 800, currency: "HKD"),
             AccountItem(name: "Wallet (Cash)", icon: "wallet.pass.fill", balance: 1200, currency: "HKD"),
-            AccountItem(name: "Credit Card", icon: "creditcard.fill", balance: 0, currency: "HKD"),
-            AccountItem(name: "AlipayHK", icon: "qrcode", balance: 800, currency: "HKD")
+            AccountItem(name: "Credit Card", icon: "creditcard.fill", balance: 0, currency: "HKD")
         ]
         transactions = []
     }
     
-    // MARK: - Localization Helper
     func t(_ en: String, _ zh: String) -> String {
         language == .english ? en : zh
     }

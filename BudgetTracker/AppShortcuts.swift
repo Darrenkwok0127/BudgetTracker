@@ -43,16 +43,11 @@ struct GlobalLogIntent: AppIntent {
         let store = BudgetStore.shared
         store.load()
         
-        // Ask user to confirm before saving
         try await requestConfirmation(
-            dialog: "Confirm saving \(type.rawValue) of \(store.currency) \(String(format: "%.2f", amount)) under \(category) (\(accountName))?"
+            dialog: "Confirm saving \(type.rawValue) of \(store.currency) \(store.formatExactDecimal(amount)) under \(category) (\(accountName))?"
         )
         
-        let matchedAccount = store.accounts.first(where: {
-            $0.name.localizedCaseInsensitiveContains(accountName)
-        }) ?? store.accounts.first
-        
-        guard let account = matchedAccount else {
+        guard let account = store.smartMatchAccount(sourceHint: accountName, text: note) else {
             return .result(dialog: "No account found. Please open the app to create an account first.")
         }
         
@@ -67,51 +62,95 @@ struct GlobalLogIntent: AppIntent {
             categoryName: matchedCat?.localizedName(store.language) ?? category,
             categoryIcon: matchedCat?.icon ?? (txType == .expense ? "cart.fill" : "banknote.fill"),
             accountId: account.id,
-            note: note.isEmpty ? "Logged via Global Log" : note
+            note: note.isEmpty ? "Logged via Global Log" : note,
+            categoryId: matchedCat?.id
         )
         
-        return .result(dialog: "Saved \(store.currency) \(String(format: "%.2f", amount)) to \(account.name)!")
+        return .result(dialog: "Saved \(account.currency) \(store.formatExactDecimal(amount)) to \(account.name)!")
     }
 }
 
-// MARK: - 2. Auto-Log Payment (For Apple Wallet Automations - No Confirmation Needed)
+// MARK: - 2. Auto-Log Apple Pay & Octopus (Silent Background Logging)
 struct AutoLogPaymentIntent: AppIntent {
-    static var title: LocalizedStringResource = "Auto Log Apple Wallet Payment"
-    static var description = IntentDescription("Automatically logs a payment from Apple Wallet without opening the app.")
+    static var title: LocalizedStringResource = "Auto Log Apple Pay / Octopus"
+    static var description = IntentDescription("Automatically records Apple Pay or Octopus card transactions (e.g., bus/MTR/retail) without opening the app.")
     
     @Parameter(title: "Amount")
     var amount: Double
     
-    @Parameter(title: "Merchant / Note", default: "Apple Pay")
+    @Parameter(title: "Merchant / Transit Name", default: "Octopus")
     var merchant: String
     
-    @Parameter(title: "Account Name", default: "Credit Card")
-    var accountName: String
+    @Parameter(title: "Card / Account Name", default: "Octopus")
+    var cardName: String
     
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = BudgetStore.shared
         store.load()
         
-        let account = store.accounts.first(where: {
-            $0.name.localizedCaseInsensitiveContains(accountName)
-        }) ?? store.accounts.first
-        
-        if let account = account {
-            store.addTransaction(
-                type: .expense,
-                amount: amount,
-                categoryName: store.t("Shopping", "購物"),
-                categoryIcon: "creditcard.fill",
-                accountId: account.id,
-                note: "Auto: \(merchant)"
-            )
+        guard amount > 0,
+              let account = store.smartMatchAccount(sourceHint: cardName, text: merchant) else {
+            return .result(dialog: "Could not log payment.")
         }
-        return .result(dialog: "Auto-logged \(amount) at \(merchant).")
+        
+        let matchedCat = store.smartMatchCategory(merchantOrText: "\(cardName) \(merchant)")
+        
+        store.addTransaction(
+            type: .expense,
+            amount: amount,
+            categoryName: matchedCat?.localizedName(store.language) ?? store.t("Transport", "交通"),
+            categoryIcon: matchedCat?.icon ?? "tram.fill",
+            accountId: account.id,
+            note: "Auto: \(merchant)",
+            categoryId: matchedCat?.id
+        )
+        
+        return .result(dialog: "Auto-logged \(account.currency) \(store.formatExactDecimal(amount)) at \(merchant) (\(account.name)).")
     }
 }
 
-// MARK: - Register Shortcuts in iOS Shortcuts App
+// MARK: - 3. Auto-Log from Alert Text (HSBC, AlipayHK, PayMe SMS/Email Alerts)
+struct AutoLogFromAlertTextIntent: AppIntent {
+    static var title: LocalizedStringResource = "Auto Log from Payment Alert"
+    static var description = IntentDescription("Parses an SMS, Email, or copied alert from HSBC, AlipayHK, PayMe, or Octopus and records the expense automatically.")
+    
+    @Parameter(title: "Alert Text")
+    var alertText: String
+    
+    @Parameter(title: "Source App (e.g. HSBC, AlipayHK, PayMe)", default: "AlipayHK")
+    var sourceApp: String
+    
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let store = BudgetStore.shared
+        store.load()
+        
+        guard let amount = store.parseAmount(from: alertText) else {
+            return .result(dialog: "No valid amount found in the alert text.")
+        }
+        
+        guard let account = store.smartMatchAccount(sourceHint: sourceApp, text: alertText) else {
+            return .result(dialog: "No matching account found.")
+        }
+        
+        let matchedCat = store.smartMatchCategory(merchantOrText: "\(sourceApp) \(alertText)")
+        
+        store.addTransaction(
+            type: .expense,
+            amount: amount,
+            categoryName: matchedCat?.localizedName(store.language) ?? store.t("Shopping", "購物"),
+            categoryIcon: matchedCat?.icon ?? "qrcode",
+            accountId: account.id,
+            note: "Auto (\(sourceApp)): \(alertText.prefix(40))",
+            categoryId: matchedCat?.id
+        )
+        
+        return .result(dialog: "Auto-logged \(account.currency) \(store.formatExactDecimal(amount)) from \(sourceApp).")
+    }
+}
+
+// MARK: - Register Shortcuts in Apple Shortcuts App
 struct BudgetAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -122,6 +161,14 @@ struct BudgetAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Global Log",
             systemImageName: "plus.circle.fill"
+        )
+        AppShortcut(
+            intent: AutoLogFromAlertTextIntent(),
+            phrases: [
+                "Auto log payment alert in \(.applicationName)"
+            ],
+            shortTitle: "Auto Log Alert",
+            systemImageName: "bell.badge.fill"
         )
     }
 }
