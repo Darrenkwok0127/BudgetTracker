@@ -12,10 +12,10 @@ enum ShortcutTransactionType: String, AppEnum {
     ]
 }
 
-// MARK: - 1. iOS 27 Notification Trigger Action (Like 「記錄到Ching」)
+// MARK: - 1. Silent iOS 27 Notification Trigger -> Main Menu Pending Area
 struct LogPaymentNotificationIntent: AppIntent {
     static var title: LocalizedStringResource = "Log Payment Notification"
-    static var description = IntentDescription("Receives a payment notification from Wallet (Octopus), AlipayHK, HSBC, or PayMe and automatically records it in your budget app.")
+    static var description = IntentDescription("Silently captures a payment notification (+ / - / transfer) and places it in your Main Menu Pending Area for review.")
     
     @Parameter(title: "Notification Body / Text")
     var notificationBody: String
@@ -27,7 +27,7 @@ struct LogPaymentNotificationIntent: AppIntent {
     var appName: String
     
     static var parameterSummary: some ParameterSummary {
-        Summary("Record payment from \(\.$notificationBody)") {
+        Summary("Capture payment from \(\.$notificationBody)") {
             \.$notificationTitle
             \.$appName
         }
@@ -41,16 +41,17 @@ struct LogPaymentNotificationIntent: AppIntent {
         let resultMessage = store.capturePaymentNotification(
             appName: appName,
             title: notificationTitle,
-            body: notificationBody
+            body: notificationBody,
+            forcePending: true
         )
         return .result(dialog: "\(resultMessage)")
     }
 }
 
-// MARK: - 2. Apple Wallet Transaction Trigger Action (Octopus / Apple Pay)
+// MARK: - 2. Silent Apple Wallet Transaction Trigger -> Main Menu Pending Area
 struct AutoLogPaymentIntent: AppIntent {
     static var title: LocalizedStringResource = "Auto Log Apple Pay / Octopus"
-    static var description = IntentDescription("Automatically records Apple Pay or Octopus transactions from the Shortcuts Transaction trigger.")
+    static var description = IntentDescription("Silently captures Apple Pay or Octopus transactions into your Main Menu Pending Area.")
     
     @Parameter(title: "Amount")
     var amount: Double
@@ -70,7 +71,8 @@ struct AutoLogPaymentIntent: AppIntent {
         let resultMessage = store.capturePaymentNotification(
             appName: cardName,
             title: merchant,
-            body: syntheticBody
+            body: syntheticBody,
+            forcePending: true
         )
         return .result(dialog: "\(resultMessage)")
     }

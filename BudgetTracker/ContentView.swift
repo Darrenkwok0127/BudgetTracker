@@ -90,11 +90,12 @@ extension View {
     }
 }
 
-// MARK: - TAB 1: Main Menu
+// MARK: - TAB 1: Main Menu (Pending Area + Drag-to-Reorder Categories)
 struct MainMenuView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var selectedCategoryForRecord: CategoryItem?
     @State private var selectedCategoryForEdit: CategoryItem?
+    @State private var reviewingPending: TransactionRecord? = nil
     @State private var showAddCategory = false
     @State private var draggedCategory: CategoryItem?
     
@@ -116,6 +117,83 @@ struct MainMenuView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
+                    
+                    // Pending Transactions Area (Captured from Shortcuts)
+                    if !store.pendingTransactions.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label(
+                                    "\(store.t("Pending Transactions", "待確認交易")) (\(store.pendingTransactions.count))",
+                                    systemImage: "bell.badge.fill"
+                                )
+                                .font(.headline)
+                                .foregroundStyle(.orange)
+                                Spacer()
+                                Text(store.t("Tap to edit & save", "點擊選擇帳戶與分類"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            
+                            ForEach(store.pendingTransactions) { pending in
+                                HStack(spacing: 10) {
+                                    Image(systemName: pending.type == .transfer ? "arrow.left.arrow.right.circle.fill" : pending.categoryIcon)
+                                        .font(.title3)
+                                        .foregroundStyle(pending.type == .income ? .green : (pending.type == .transfer ? .blue : .red))
+                                        .frame(width: 30)
+                                    
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(pending.categoryName) • \(store.accountName(for: pending.accountId))")
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(Color.primary)
+                                            .lineLimit(1)
+                                        Text(pending.note)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    
+                                    Spacer()
+                                    
+                                    Text("\(pending.type == .income ? "+" : (pending.type == .expense ? "-" : "⇄"))\(store.formatExactDecimal(pending.amount))")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(pending.type == .income ? .green : (pending.type == .transfer ? .blue : .red))
+                                    
+                                    Button {
+                                        store.confirmPendingTransaction(pending)
+                                    } label: {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.green)
+                                    }
+                                    .buttonStyle(.plain)
+                                    
+                                    Button {
+                                        store.dismissPendingTransaction(pending)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.red.opacity(0.85))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                }
+                                .padding(10)
+                                .background(Color.appBackground)
+                                .cornerRadius(12)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    reviewingPending = pending
+                                }
+                            }
+                        }
+                        .padding()
+                        .background(Color.orange.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16)
+                                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                        )
+                        .cornerRadius(16)
+                    }
                     
                     // Expense Group
                     VStack(alignment: .leading, spacing: 12) {
@@ -179,6 +257,7 @@ struct MainMenuView: View {
             }
             .ledgerSwipeGesture(store: store)
             .navigationTitle(store.t("Quick Record", "快速記帳"))
+            .onAppear { store.load() }
             .iOSInlineTitle()
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -196,8 +275,194 @@ struct MainMenuView: View {
             .sheet(item: $selectedCategoryForEdit) { category in
                 EditCategorySheet(category: category)
             }
+            .sheet(item: $reviewingPending) { pending in
+                ReviewPendingTransactionSheet(pending: pending)
+            }
             .sheet(isPresented: $showAddCategory) {
                 AddCategorySheet()
+            }
+        }
+    }
+}
+
+// MARK: - Review & Confirm Pending Transaction Sheet
+struct ReviewPendingTransactionSheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    let pending: TransactionRecord
+    
+    @State private var type: TransactionType
+    @State private var amountText: String
+    @State private var accountId: UUID
+    @State private var toAccountId: UUID?
+    @State private var selectedCategoryName: String
+    @State private var selectedCategoryIcon: String
+    @State private var selectedSubcategory: String
+    @State private var date: Date
+    @State private var note: String
+    
+    init(pending: TransactionRecord) {
+        self.pending = pending
+        _type = State(initialValue: pending.type)
+        _amountText = State(initialValue: BudgetStore.shared.formatExactDecimal(pending.amount))
+        _accountId = State(initialValue: pending.accountId)
+        _toAccountId = State(initialValue: pending.toAccountId ?? BudgetStore.shared.accounts.first(where: { $0.id != pending.accountId })?.id)
+        _selectedCategoryName = State(initialValue: pending.categoryName)
+        _selectedCategoryIcon = State(initialValue: pending.categoryIcon)
+        _selectedSubcategory = State(initialValue: pending.subcategoryName ?? "")
+        _date = State(initialValue: pending.date)
+        _note = State(initialValue: pending.note)
+    }
+    
+    var matchingCategories: [CategoryItem] {
+        store.categories.filter { $0.type == type }
+    }
+    
+    var activeCategory: CategoryItem? {
+        matchingCategories.first(where: {
+            $0.nameEN == selectedCategoryName || $0.nameZH == selectedCategoryName
+        })
+    }
+    
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(store.t("Transaction Type & Amount", "交易類型與金額")) {
+                    if let val = Double(amountText), val > 0,
+                       let acc = store.accounts.first(where: { $0.id == accountId }) {
+                        Section(store.t("Balance Preview", "餘額預覽")) {
+                            if type == .income {
+                                let newBal = acc.balance + val
+                                Text("\(acc.name): \(store.formatExactDecimal(acc.balance)) → \(store.formatExactDecimal(newBal)) (+\(store.formatExactDecimal(val)))")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.green)
+                            } else if type == .expense {
+                                let newBal = acc.balance - val
+                                Text("\(acc.name): \(store.formatExactDecimal(acc.balance)) → \(store.formatExactDecimal(newBal)) (-\(store.formatExactDecimal(val)))")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.red)
+                            } else if let toId = toAccountId,
+                                      let toAcc = store.accounts.first(where: { $0.id == toId }) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("\(acc.name): \(store.formatExactDecimal(acc.balance)) → \(store.formatExactDecimal(acc.balance - val)) (-\(store.formatExactDecimal(val)))")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.red)
+                                    Text("\(toAcc.name): \(store.formatExactDecimal(toAcc.balance)) → \(store.formatExactDecimal(toAcc.balance + val)) (+\(store.formatExactDecimal(val)))")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                        }
+                    }
+                    Picker(store.t("Type", "類型"), selection: $type) {
+                        Text(store.t("Expense (-)", "支出 (-)")).tag(TransactionType.expense)
+                        Text(store.t("Income (+)", "收入 (+)")).tag(TransactionType.income)
+                        Text(store.t("Transfer (⇄)", "轉帳 (⇄)")).tag(TransactionType.transfer)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: type) { _, newType in
+                        if let firstCat = store.categories.first(where: { $0.type == newType }) {
+                            selectedCategoryName = firstCat.localizedName(store.language)
+                            selectedCategoryIcon = firstCat.icon
+                            selectedSubcategory = ""
+                        } else if newType == .transfer {
+                            selectedCategoryName = store.t("Transfer", "轉帳")
+                            selectedCategoryIcon = "arrow.left.arrow.right"
+                            selectedSubcategory = ""
+                        }
+                    }
+                    
+                    HStack {
+                        Text(store.accountCurrency(for: accountId)).bold()
+                        TextField("0.00", text: $amountText)
+                            .iOSDecimalPad()
+                            .font(.title3.bold())
+                    }
+                }
+                
+                if type == .transfer {
+                    Section(store.t("Select Accounts", "選擇轉帳帳戶")) {
+                        Picker(store.t("From Account", "轉出帳戶"), selection: $accountId) {
+                            ForEach(store.accounts) { acc in
+                                Text("\(acc.name) (\(acc.currency))").tag(acc.id)
+                            }
+                        }
+                        Picker(store.t("To Account", "轉入帳戶"), selection: $toAccountId) {
+                            ForEach(store.accounts) { acc in
+                                Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
+                            }
+                        }
+                    }
+                } else {
+                    Section(store.t("Select Account & Category", "選擇帳戶與分類")) {
+                        Picker(type == .income ? store.t("Receiving Account", "入帳帳戶") : store.t("Payment Account", "付款帳戶"), selection: $accountId) {
+                            ForEach(store.accounts) { acc in
+                                Text("\(acc.name) (\(acc.currency))").tag(acc.id)
+                            }
+                        }
+                        
+                        Picker(store.t("Category", "分類"), selection: $selectedCategoryName) {
+                            ForEach(matchingCategories) { cat in
+                                Label(cat.localizedName(store.language), systemImage: cat.icon)
+                                    .tag(cat.localizedName(store.language))
+                            }
+                        }
+                        .onChange(of: selectedCategoryName) { _, newName in
+                            if let cat = matchingCategories.first(where: { $0.localizedName(store.language) == newName }) {
+                                selectedCategoryIcon = cat.icon
+                                selectedSubcategory = ""
+                            }
+                        }
+                        
+                        if let subs = activeCategory?.subcategories, !subs.isEmpty {
+                            Picker(store.t("Subcategory", "子分類"), selection: $selectedSubcategory) {
+                                Text(store.t("None", "無")).tag("")
+                                ForEach(subs, id: \.self) { sub in
+                                    Text(sub).tag(sub)
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                Section(store.t("Date & Note", "日期與備註")) {
+                    DatePicker(store.t("Date", "日期"), selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    TextField(store.t("Note", "備註"), text: $note)
+                }
+                
+                Section {
+                    Button(role: .destructive) {
+                        store.dismissPendingTransaction(pending)
+                        dismiss()
+                    } label: {
+                        Label(store.t("Discard Pending Record", "忽略並刪除此筆待確認"), systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(store.t("Confirm Transaction", "確認待處理交易"))
+            .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancel", "取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Insert", "確認入帳")) {
+                        guard let val = Double(amountText), val > 0 else { return }
+                        var confirmed = pending
+                        confirmed.type = type
+                        confirmed.amount = val
+                        confirmed.accountId = accountId
+                        confirmed.toAccountId = (type == .transfer) ? toAccountId : nil
+                        confirmed.categoryName = (type == .transfer) ? store.t("Transfer", "轉帳") : selectedCategoryName
+                        confirmed.categoryIcon = (type == .transfer) ? "arrow.left.arrow.right" : selectedCategoryIcon
+                        confirmed.subcategoryName = selectedSubcategory.isEmpty ? nil : selectedSubcategory
+                        confirmed.date = date
+                        confirmed.note = note
+                        store.confirmPendingTransaction(confirmed)
+                        dismiss()
+                    }
+                    .disabled(Double(amountText) == nil || (Double(amountText) ?? 0) <= 0 || (type == .transfer && accountId == toAccountId))
+                }
             }
         }
     }
@@ -247,16 +512,14 @@ struct CategoryIconButton: View {
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
         .contextMenu {
-            Button {
-                onEdit()
-            } label: {
+            Button { onEdit() } label: {
                 Label(store.t("Edit Category", "編輯分類"), systemImage: "pencil")
             }
         }
     }
 }
 
-// MARK: - RECORDING SCREEN (accentBlue + accentTeal + Compact Subcategories)
+// MARK: - RECORDING SCREEN (accentBlue + accentTeal + Compact Subcategories + Custom Numpad)
 struct AddTransactionSheet: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
@@ -298,9 +561,7 @@ struct AddTransactionSheet: View {
         VStack(spacing: 0) {
             // Top Bar
             HStack {
-                Button {
-                    dismiss()
-                } label: {
+                Button { dismiss() } label: {
                     Image(systemName: "xmark")
                         .font(.title3.bold())
                         .foregroundStyle(.secondary)
@@ -349,7 +610,7 @@ struct AddTransactionSheet: View {
             }
             Spacer()
             
-            // Compact Subcategory Pill Bar (Tight height, no wasted gap above toolbar)
+            // Compact Subcategory Pill Bar
             if let cat = category {
                 ViewThatFits(in: .vertical) {
                     subcategoryPillsView(cat: cat)
@@ -369,17 +630,13 @@ struct AddTransactionSheet: View {
                     icon: "note.text",
                     label: note.isEmpty ? store.t("Note", "備註") : store.t("Edited", "已填"),
                     isActive: !note.isEmpty
-                ) {
-                    showNoteAlert = true
-                }
+                ) { showNoteAlert = true }
                 
                 ToolbarActionButton(
                     icon: store.accountIcon(for: selectedAccountId),
                     label: store.accountName(for: selectedAccountId),
                     isActive: false
-                ) {
-                    showAccountPicker = true
-                }
+                ) { showAccountPicker = true }
                 
                 ToolbarActionButton(
                     icon: "calendar",
@@ -387,17 +644,13 @@ struct AddTransactionSheet: View {
                         ? store.t("Today", "今天")
                         : date.formatted(.dateTime.month(.abbreviated).day()),
                     isActive: !Calendar.current.isDateInToday(date)
-                ) {
-                    showDatePicker = true
-                }
+                ) { showDatePicker = true }
                 
                 ToolbarActionButton(
                     icon: "infinity.circle",
                     label: store.t("Cont. Input", "連續記帳"),
                     isActive: isContinuousInput
-                ) {
-                    isContinuousInput.toggle()
-                }
+                ) { isContinuousInput.toggle() }
             }
             .padding(.vertical, 7)
             .padding(.horizontal, 4)
@@ -406,27 +659,19 @@ struct AddTransactionSheet: View {
             // Custom 4x4 Calculator Numpad
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    numKey("7")
-                    numKey("8")
-                    numKey("9")
+                    numKey("7"); numKey("8"); numKey("9")
                     actionKey(systemImage: "delete.left", tint: accentTeal) { backspace() }
                 }
                 HStack(spacing: 6) {
-                    numKey("4")
-                    numKey("5")
-                    numKey("6")
+                    numKey("4"); numKey("5"); numKey("6")
                     actionKey(text: "+", tint: accentTeal) { appendOperator("+") }
                 }
                 HStack(spacing: 6) {
-                    numKey("1")
-                    numKey("2")
-                    numKey("3")
+                    numKey("1"); numKey("2"); numKey("3")
                     actionKey(text: "-", tint: accentTeal) { appendOperator("-") }
                 }
                 HStack(spacing: 6) {
-                    Button {
-                        showAccountPicker = true
-                    } label: {
+                    Button { showAccountPicker = true } label: {
                         VStack(spacing: 2) {
                             Text(activeSymbol)
                                 .font(.headline.bold())
@@ -437,7 +682,7 @@ struct AddTransactionSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 58)
-                        .background(Color(.tertiarySystemFill))
+                        .background(Color.keyBackground)
                         .cornerRadius(8)
                     }
                     .buttonStyle(.plain)
@@ -445,9 +690,7 @@ struct AddTransactionSheet: View {
                     numKey("0")
                     numKey(".")
                     
-                    Button {
-                        saveRecord()
-                    } label: {
+                    Button { saveRecord() } label: {
                         Image(systemName: "checkmark")
                             .font(.title2.bold())
                             .foregroundStyle(.white)
@@ -461,9 +704,9 @@ struct AddTransactionSheet: View {
                 }
             }
             .padding(8)
-            .background(Color(.systemBackground))
+            .background(Color.appBackground)
         }
-        .background(Color(.systemBackground))
+        .background(Color.appBackground)
         .onAppear {
             if let lastId = category?.lastUsedAccountId,
                store.accounts.contains(where: { $0.id == lastId }) {
@@ -487,14 +730,12 @@ struct AddTransactionSheet: View {
                             Image(systemName: acc.icon)
                                 .foregroundStyle(accentBlue)
                                 .frame(width: 28)
-                            Text(acc.name)
-                                .foregroundStyle(Color.primary)
+                            Text(acc.name).foregroundStyle(Color.primary)
                             Spacer()
                             Text("\(acc.currency) \(store.formatExactDecimal(acc.balance))")
                                 .foregroundStyle(.secondary)
                             if selectedAccountId == acc.id {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(accentBlue)
+                                Image(systemName: "checkmark").foregroundStyle(accentBlue)
                             }
                         }
                     }
@@ -545,21 +786,19 @@ struct AddTransactionSheet: View {
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(selectedSubcategory == sub ? accentBlue : Color(.secondarySystemFill))
+                        .background(selectedSubcategory == sub ? accentBlue : Color.pillBackground)
                         .foregroundStyle(selectedSubcategory == sub ? Color.white : Color.primary)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
             
-            Button {
-                showSubcategorySettings = true
-            } label: {
+            Button { showSubcategorySettings = true } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.caption)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Color(.secondarySystemFill))
+                    .background(Color.pillBackground)
                     .foregroundStyle(Color.primary)
                     .clipShape(Capsule())
             }
@@ -567,17 +806,14 @@ struct AddTransactionSheet: View {
         }
     }
     
-    // MARK: - Numpad Helpers
     private func numKey(_ digit: String) -> some View {
-        Button {
-            appendDigit(digit)
-        } label: {
+        Button { appendDigit(digit) } label: {
             Text(digit)
                 .font(.title2.bold())
                 .foregroundStyle(Color.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 58)
-                .background(Color(.tertiarySystemFill))
+                .background(Color.keyBackground)
                 .cornerRadius(8)
         }
         .buttonStyle(.plain)
@@ -595,7 +831,7 @@ struct AddTransactionSheet: View {
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
             .frame(height: 58)
-            .background(Color(.tertiarySystemFill))
+            .background(Color.keyBackground)
             .cornerRadius(8)
         }
         .buttonStyle(.plain)
@@ -607,11 +843,7 @@ struct AddTransactionSheet: View {
             if lastPart.contains(".") { return }
             expression += "."
         } else {
-            if expression == "0" {
-                expression = d
-            } else {
-                expression += d
-            }
+            expression = (expression == "0") ? d : (expression + d)
         }
     }
     
@@ -1027,7 +1259,7 @@ struct AddCategorySheet: View {
     }
 }
 
-// MARK: - TAB 2: Account Menu
+// MARK: - TAB 2: Accounts Menu
 struct AccountsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var showTransfer = false
@@ -1046,9 +1278,7 @@ struct AccountsView: View {
                             .font(.system(size: 34, weight: .bold, design: .rounded))
                             .foregroundStyle(store.netWorth >= 0 ? Color.primary : Color.red)
                         
-                        Button {
-                            showTransfer = true
-                        } label: {
+                        Button { showTransfer = true } label: {
                             Label(store.t("Transfer", "轉帳"), systemImage: "arrow.left.arrow.right.circle.fill")
                                 .font(.headline)
                                 .padding(.horizontal, 20)
@@ -1407,12 +1637,13 @@ struct AddAccountSheet: View {
     }
 }
 
-// MARK: - TAB 3: Transactions Menu (Tap Any Record to Edit Details)
+// MARK: - TAB 3: Transactions Menu (Calendar + Daily Grouping + Tap-to-Edit + Charts)
 struct TransactionsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var currentMonth = Date()
     @State private var selectedDate: Date? = nil
     @State private var editingTransaction: TransactionRecord? = nil
+    @State private var showCharts = false
     private let calendar = Calendar.current
     
     var monthTransactions: [TransactionRecord] {
@@ -1492,47 +1723,6 @@ struct TransactionsView: View {
                 .background(Color.cardBackground)
                 
                 List {
-                    if !store.pendingTransactions.isEmpty {
-                        Section(store.t("Pending Confirmation", "待確認交易")) {
-                            ForEach(store.pendingTransactions) { pending in
-                                HStack {
-                                    Image(systemName: pending.categoryIcon)
-                                        .foregroundStyle(.orange)
-                                        .frame(width: 28)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(pending.categoryName) • \(store.accountName(for: pending.accountId))")
-                                            .font(.subheadline.bold())
-                                        Text(pending.note)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Text("\(pending.type == .income ? "+" : "-")\(store.formatExactDecimal(pending.amount))")
-                                        .bold()
-                                        .foregroundStyle(pending.type == .income ? .green : .red)
-                                    
-                                    Button {
-                                        store.confirmPendingTransaction(pending)
-                                    } label: {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.title3)
-                                            .foregroundStyle(.green)
-                                    }
-                                    .buttonStyle(.plain)
-                                    
-                                    Button {
-                                        store.dismissPendingTransaction(pending)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.title3)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
                     if groupedByDay.isEmpty {
                         Text(store.t("No records found.", "暫無紀錄。"))
                             .foregroundStyle(.secondary)
@@ -1613,9 +1803,17 @@ struct TransactionsView: View {
                 ToolbarItem(placement: .principal) {
                     LedgerBanner()
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showCharts = true } label: {
+                        Image(systemName: "chart.pie.fill")
+                    }
+                }
             }
             .sheet(item: $editingTransaction) { tx in
                 EditTransactionSheet(record: tx)
+            }
+            .sheet(isPresented: $showCharts) {
+                SpendingChartView(initialMonth: currentMonth)
             }
         }
     }
@@ -1745,9 +1943,7 @@ struct EditTransactionSheet: View {
                 }
                 
                 Section {
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
+                    Button(role: .destructive) { showDeleteConfirm = true } label: {
                         Label(store.t("Delete Record", "刪除此紀錄"), systemImage: "trash")
                     }
                 }
@@ -1887,12 +2083,17 @@ struct CalendarMonthGrid: View {
     }
 }
 
-// MARK: - TAB 4: Settings Menu (ShortcutsLink + HK Auto-Tracking Guide)
+// MARK: - TAB 4: Settings Menu (Preferences, Budget Switch, Shortcuts, Backup/Import)
 struct SettingsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var showResetAlert = false
-    @State private var showShortcutGuide = false
     @State private var newLedgerName = ""
+    
+    @State private var showBackupExporter = false
+    @State private var showBackupImporter = false
+    @State private var backupDocument = BudgetBackupDocument()
+    @State private var backupStatusMessage = ""
+    @State private var showBackupAlert = false
     
     var currentMonthExpense: Double {
         let cal = Calendar.current
@@ -1949,7 +2150,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-            
+                
                 Section(store.t("Payment Capture & Shortcuts", "付款擷取與捷徑")) {
                     NavigationLink {
                         PaymentCaptureSettingsView()
@@ -1957,7 +2158,6 @@ struct SettingsView: View {
                         Label(store.t("Auto-Record Setup (Octopus / AlipayHK / HSBC / PayMe)", "自動記帳設定（八達通 / AlipayHK / HSBC / PayMe）"), systemImage: "bell.badge.fill")
                     }
                 }
-
                 
                 Section(store.t("Ledgers (Swipe Left/Right to Switch)", "帳本管理（左右滑動切換）")) {
                     ForEach(store.ledgers) { ledger in
@@ -1993,9 +2193,24 @@ struct SettingsView: View {
                     }
                 }
                 
-                Section(store.t("Data", "資料管理")) {
+                Section(store.t("Backup & Migration (New Phone)", "完整備份與還原（換機專用）")) {
+                    Button {
+                        if let data = store.createFullBackupData() {
+                            backupDocument = BudgetBackupDocument(data: data)
+                            showBackupExporter = true
+                        }
+                    } label: {
+                        Label(store.t("Export Full Backup (.json)", "匯出完整備份 (.json)"), systemImage: "arrow.up.doc.fill")
+                    }
+                    
+                    Button {
+                        showBackupImporter = true
+                    } label: {
+                        Label(store.t("Import Full Backup (.json)", "匯入完整備份 (.json)"), systemImage: "arrow.down.doc.fill")
+                    }
+                    
                     ShareLink(item: store.exportCSV(), preview: SharePreview("BudgetExport.csv")) {
-                        Label(store.t("Export Transactions (CSV)", "匯出收支紀錄 (CSV)"), systemImage: "square.and.arrow.up")
+                        Label(store.t("Export Transactions (CSV)", "匯出收支明細 (CSV)"), systemImage: "tablecells")
                     }
                     
                     Button(role: .destructive) { showResetAlert = true } label: {
@@ -2004,18 +2219,51 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle(store.t("Settings", "設定"))
-            .sheet(isPresented: $showShortcutGuide) {
-                PaymentCaptureSettingsView()
-            }
             .alert(store.t("Reset all data?", "確定重設所有資料？"), isPresented: $showResetAlert) {
                 Button(store.t("Cancel", "取消"), role: .cancel) {}
                 Button(store.t("Reset", "重設"), role: .destructive) { store.resetAllData() }
+            }
+            .fileExporter(
+                isPresented: $showBackupExporter,
+                document: backupDocument,
+                contentType: .json,
+                defaultFilename: "MyBudgetBackup_\(Date().formatted(.iso8601.year().month().day()))"
+            ) { result in
+                switch result {
+                case .success:
+                    backupStatusMessage = store.t("Backup exported successfully! Save it to iCloud Drive or AirDrop it to your new iPhone.", "備份匯出成功！你可儲存至 iCloud Drive 或 AirDrop 到新手機。")
+                case .failure(let error):
+                    backupStatusMessage = store.t("Export failed: ", "匯出失敗：") + error.localizedDescription
+                }
+                showBackupAlert = true
+            }
+            .fileImporter(
+                isPresented: $showBackupImporter,
+                allowedContentTypes: [.json]
+            ) { result in
+                switch result {
+                case .success(let url):
+                    do {
+                        try store.importFullBackup(from: url)
+                        backupStatusMessage = store.t("Backup restored! All accounts, categories, ledgers, and transactions have been imported.", "備份還原成功！所有帳戶、分類、帳本及收支紀錄已完整匯入。")
+                    } catch {
+                        backupStatusMessage = store.t("Invalid backup file: ", "備份檔案格式錯誤：") + error.localizedDescription
+                    }
+                case .failure(let error):
+                    backupStatusMessage = store.t("Import failed: ", "匯入失敗：") + error.localizedDescription
+                }
+                showBackupAlert = true
+            }
+            .alert(store.t("Backup Status", "備份狀態"), isPresented: $showBackupAlert) {
+                Button(store.t("OK", "確定"), role: .cancel) {}
+            } message: {
+                Text(backupStatusMessage)
             }
         }
     }
 }
 
-// MARK: - Ching-Style Payment Capture & iOS 27 Shortcut Setup View
+// MARK: - Payment Capture & iOS 27 Shortcut Setup View
 struct PaymentCaptureSettingsView: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.openURL) private var openURL
@@ -2023,9 +2271,8 @@ struct PaymentCaptureSettingsView: View {
     
     var body: some View {
         Form {
-            // 1. Capture Behavior
             Section(store.t("Capture Settings", "擷取設定")) {
-                Toggle(store.t("Auto-Save Immediately", "擷取後自動直接入帳"), isOn: $store.isAutoSaveCapturedPayments)
+                Toggle(store.t("Auto-Save Immediately (Skip Pending)", "擷取後直接入帳（跳過待確認區）"), isOn: $store.isAutoSaveCapturedPayments)
                     .onChange(of: store.isAutoSaveCapturedPayments) { _, _ in store.save() }
                 
                 Toggle(store.t("Notify When Captured", "擷取時發送通知"), isOn: $store.notifyOnAutoCapture)
@@ -2035,7 +2282,6 @@ struct PaymentCaptureSettingsView: View {
                     }
             }
             
-            // 2. Open / Add Shortcut Button
             Section(store.t("Apple Shortcuts", "Apple 捷徑")) {
                 Button {
                     if let url = URL(string: store.customShortcutURL), !store.customShortcutURL.isEmpty {
@@ -2065,68 +2311,62 @@ struct PaymentCaptureSettingsView: View {
                     .onChange(of: store.customShortcutURL) { _, _ in store.save() }
             }
             
-            // 3. Step-by-Step iOS 27 Setup Guide)
-            Section(store.t("iOS 27 Setup Guide", "iOS 27 設定指南")) {
+            Section(store.t("Shortcut Setup Guide", "捷徑設定指南")) {
                 Text(store.t(
                     """
                     1. Tap "Create Shortcut in Apple Shortcuts" above.
                     2. Add ONE action: search for your app → select "Log Payment Notification".
-                    3. Set "Notification Body / Text" → tap "Shortcut Input" (choose Notification Body/Text).
-                    4. Name the shortcut "Record to MyBudget" and tap Done.
-                    5. Long-press the shortcut → Edit → tap the "Notification" trigger (+) → select:
-                       • Wallet (for Apple Pay & Octopus bus/MTR)
-                       • AlipayHK
-                       • HSBC HK
-                       • PayMe
+                    3. Set "Notification Body / Text" → tap "Shortcut Input".
+                    4. Name it "Record to MyBudget" and tap Done.
+                    5. Long-press the shortcut → Edit → tap the "Notification" trigger (+) → select Wallet (Octopus), AlipayHK, HSBC HK, PayMe.
                     6. Turn ON "Automation", turn OFF "Notify When Run", and leave filters empty.
-                    7. First time it runs, tap "Always Allow".
+                    7. Captured items appear in your Main Menu Pending Area!
                     """,
                     """
                     1. 點擊上方「開啟 Apple 捷徑建立自動記帳」。
                     2. 新增一個動作：搜尋你的 App → 選擇「Log Payment Notification」。
                     3. 將「Notification Body / Text」設為「捷徑輸入」(Shortcut Input)。
-                    4. 將捷徑命名為「記錄到我的帳本」並按完成。
-                    5. 在「所有捷徑」長按該捷徑 → 編輯 → 在「通知」觸發點「＋」→ 選擇：
-                       • 錢包 (Wallet)（八達通巴士／港鐵及 Apple Pay）
-                       • AlipayHK
-                       • HSBC HK
-                       • PayMe
+                    4. 命名為「記錄到我的帳本」並按完成。
+                    5. 長按該捷徑 → 編輯 → 在「通知」觸發點「＋」→ 選擇 錢包 (八達通)、AlipayHK、HSBC HK、PayMe。
                     6. 開啟「自動化」、關閉「執行時通知」、不要加入篩選條件。
-                    7. 首次執行詢問權限時選「永遠允許」。
+                    7. 擷取到的交易會自動出現在主頁「待確認交易」區！
                     """
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
             
-            // 4. Built-in HK Notification Parser Tester
             Section(store.t("Test HK Auto-Capture", "測試香港付款通知辨識")) {
-                Button("🚌 Test Octopus Bus ($3.4)") {
+                Button("🚌 Test Octopus Bus (-$3.4)") {
                     lastTestResult = store.capturePaymentNotification(
                         appName: "Wallet",
                         title: "Octopus",
-                        body: "KMB Bus fare deducted HK$3.40"
+                        body: "KMB Bus fare deducted HK$3.40",
+                        forcePending: true
                     )
                 }
-                Button("📱 Test AlipayHK ($48.5)") {
+                Button("📱 Test AlipayHK (-$48.5)") {
                     lastTestResult = store.capturePaymentNotification(
                         appName: "AlipayHK",
                         title: "AlipayHK",
-                        body: "You paid HK$48.50 at TamJai SamGor"
-                    )
-                }
-                Button("🏦 Test HSBC ($120)") {
-                    lastTestResult = store.capturePaymentNotification(
-                        appName: "HSBC HK",
-                        title: "HSBC",
-                        body: "Card transaction of HKD 120.00 at Starbucks"
+                        body: "You paid HK$48.50 at TamJai SamGor",
+                        forcePending: true
                     )
                 }
                 Button("💸 Test PayMe Received (+$200)") {
                     lastTestResult = store.capturePaymentNotification(
                         appName: "PayMe",
                         title: "PayMe",
-                        body: "Alex paid you HK$200.00"
+                        body: "Alex paid you HK$200.00",
+                        forcePending: true
+                    )
+                }
+                Button("🔄 Test Octopus Auto-Add Value (⇄$250)") {
+                    lastTestResult = store.capturePaymentNotification(
+                        appName: "Wallet",
+                        title: "Octopus",
+                        body: "Octopus Auto-Add Value HK$250.00",
+                        forcePending: true
                     )
                 }
                 
@@ -2142,13 +2382,37 @@ struct PaymentCaptureSettingsView: View {
     }
 }
 
-// MARK: - Cross-Platform Helpers
+// MARK: - Cross-Platform UI Helpers
 extension Color {
+    static var appBackground: Color {
+        #if os(iOS)
+        return Color(UIColor.systemBackground)
+        #else
+        return Color.clear
+        #endif
+    }
+    
     static var cardBackground: Color {
         #if os(iOS)
         return Color(UIColor.secondarySystemBackground)
         #else
         return Color.gray.opacity(0.12)
+        #endif
+    }
+    
+    static var pillBackground: Color {
+        #if os(iOS)
+        return Color(UIColor.secondarySystemFill)
+        #else
+        return Color.gray.opacity(0.2)
+        #endif
+    }
+    
+    static var keyBackground: Color {
+        #if os(iOS)
+        return Color(UIColor.tertiarySystemFill)
+        #else
+        return Color.gray.opacity(0.15)
         #endif
     }
 }
