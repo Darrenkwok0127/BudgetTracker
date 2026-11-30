@@ -36,10 +36,11 @@ struct ContentView: View {
     }
 }
 
-// MARK: - TAB 1: Main Menu (Expense & Income Interactive Icon Groups)
+// MARK: - TAB 1: Main Menu (Tap to Record, Long-Press to Edit Category)
 struct MainMenuView: View {
     @EnvironmentObject var store: BudgetStore
-    @State private var selectedCategory: CategoryItem?
+    @State private var selectedCategoryForRecord: CategoryItem?
+    @State private var selectedCategoryForEdit: CategoryItem?
     @State private var showAddCategory = false
     
     let columns = [GridItem(.adaptive(minimum: 80), spacing: 16)]
@@ -55,7 +56,12 @@ struct MainMenuView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(store.t("Tip: Tap an icon to record • Long-press to edit", "提示：點擊圖示記帳 • 長按圖示編輯分類"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    
                     // Expense Group
                     VStack(alignment: .leading, spacing: 12) {
                         Label(store.t("Expense", "支出"), systemImage: "arrow.down.circle.fill")
@@ -64,9 +70,11 @@ struct MainMenuView: View {
                         
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(expenseCategories) { item in
-                                CategoryIconButton(item: item, color: .red) {
-                                    selectedCategory = item
-                                }
+                                CategoryIconButton(
+                                    item: item,
+                                    onTap: { selectedCategoryForRecord = item },
+                                    onLongPress: { selectedCategoryForEdit = item }
+                                )
                             }
                         }
                     }
@@ -82,9 +90,11 @@ struct MainMenuView: View {
                         
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(incomeCategories) { item in
-                                CategoryIconButton(item: item, color: .green) {
-                                    selectedCategory = item
-                                }
+                                CategoryIconButton(
+                                    item: item,
+                                    onTap: { selectedCategoryForRecord = item },
+                                    onLongPress: { selectedCategoryForEdit = item }
+                                )
                             }
                         }
                     }
@@ -104,8 +114,11 @@ struct MainMenuView: View {
                     }
                 }
             }
-            .sheet(item: $selectedCategory) { category in
+            .sheet(item: $selectedCategoryForRecord) { category in
                 AddTransactionSheet(category: category)
+            }
+            .sheet(item: $selectedCategoryForEdit) { category in
+                EditCategorySheet(category: category)
             }
             .sheet(isPresented: $showAddCategory) {
                 AddCategorySheet()
@@ -117,26 +130,205 @@ struct MainMenuView: View {
 struct CategoryIconButton: View {
     @EnvironmentObject var store: BudgetStore
     let item: CategoryItem
-    let color: Color
-    let action: () -> Void
+    let onTap: () -> Void
+    let onLongPress: () -> Void
     
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Image(systemName: item.icon)
-                    .font(.title2)
-                    .frame(width: 52, height: 52)
-                    .background(color.opacity(0.15))
-                    .foregroundStyle(color)
-                    .clipShape(Circle())
+        VStack(spacing: 8) {
+            Image(systemName: item.icon)
+                .font(.title2)
+                .frame(width: 52, height: 52)
+                .background(item.displayColor.opacity(0.18))
+                .foregroundStyle(item.displayColor)
+                .clipShape(Circle())
+            
+            Text(item.localizedName(store.language))
+                .font(.caption)
+                .lineLimit(1)
+                .foregroundStyle(Color.primary)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onTap()
+        }
+        .onLongPressGesture(minimumDuration: 0.45) {
+            onLongPress()
+        }
+    }
+}
+
+// MARK: - Edit Category Sheet (Name, Icon, Color, Subcategories)
+struct EditCategorySheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    
+    let originalCategory: CategoryItem
+    
+    @State private var nameEN: String
+    @State private var nameZH: String
+    @State private var selectedIcon: String
+    @State private var selectedColorName: String
+    @State private var subcategories: [String]
+    @State private var newSubcategory = ""
+    @State private var showDeleteConfirm = false
+    
+    let availableIcons = [
+        "fork.knife", "cup.and.saucer.fill", "tram.fill", "car.fill",
+        "heart.fill", "doc.text.fill", "bag.fill", "cart.fill",
+        "house.fill", "bolt.fill", "gamecontroller.fill", "airplane",
+        "banknote.fill", "gift.fill", "briefcase.fill", "chart.line.uptrend.xyaxis",
+        "book.fill", "music.note", "pawprint.fill", "star.fill"
+    ]
+    
+    init(category: CategoryItem) {
+        self.originalCategory = category
+        _nameEN = State(initialValue: category.nameEN)
+        _nameZH = State(initialValue: category.nameZH)
+        _selectedIcon = State(initialValue: category.icon)
+        _selectedColorName = State(initialValue: category.colorName)
+        _subcategories = State(initialValue: category.subcategories)
+    }
+    
+    var body: some View {
+        NavigationStack {
+            Form {
+                // Preview
+                Section {
+                    HStack {
+                        Spacer()
+                        VStack(spacing: 8) {
+                            Image(systemName: selectedIcon)
+                                .font(.largeTitle)
+                                .frame(width: 68, height: 68)
+                                .background(CategoryColorOption.color(from: selectedColorName).opacity(0.2))
+                                .foregroundStyle(CategoryColorOption.color(from: selectedColorName))
+                                .clipShape(Circle())
+                            Text(store.language == .english ? nameEN : nameZH)
+                                .font(.headline)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 6)
+                }
                 
-                Text(item.localizedName(store.language))
-                    .font(.caption)
-                    .lineLimit(1)
-                    .foregroundStyle(Color.primary)
+                // Name
+                Section(store.t("Category Name", "分類名稱")) {
+                    TextField(store.t("Name (English)", "名稱（英文）"), text: $nameEN)
+                    TextField(store.t("Name (Traditional Chinese)", "名稱（繁體中文）"), text: $nameZH)
+                }
+                
+                // Color Picker
+                Section(store.t("Color", "顏色")) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 40))], spacing: 12) {
+                        ForEach(CategoryColorOption.allCases, id: \.self) { option in
+                            Circle()
+                                .fill(option.color)
+                                .frame(width: 32, height: 32)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.primary, lineWidth: selectedColorName == option.rawValue ? 3 : 0)
+                                        .padding(-3)
+                                )
+                                .onTapGesture {
+                                    selectedColorName = option.rawValue
+                                }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                
+                // Icon Picker
+                Section(store.t("Icon", "圖示")) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 46))], spacing: 12) {
+                        ForEach(availableIcons, id: \.self) { icon in
+                            Image(systemName: icon)
+                                .font(.title3)
+                                .frame(width: 42, height: 42)
+                                .foregroundStyle(selectedIcon == icon ? CategoryColorOption.color(from: selectedColorName) : Color.primary)
+                                .background(selectedIcon == icon ? CategoryColorOption.color(from: selectedColorName).opacity(0.2) : Color.clear)
+                                .clipShape(Circle())
+                                .onTapGesture { selectedIcon = icon }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                
+                // Subcategories
+                Section(store.t("Subcategories", "子分類")) {
+                    HStack {
+                        TextField(store.t("Add subcategory...", "新增子分類..."), text: $newSubcategory)
+                        Button {
+                            let trimmed = newSubcategory.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty && !subcategories.contains(trimmed) {
+                                subcategories.append(trimmed)
+                                newSubcategory = ""
+                            }
+                        } label: {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.title3)
+                        }
+                        .disabled(newSubcategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    
+                    if subcategories.isEmpty {
+                        Text(store.t("No subcategories yet", "暫無子分類"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(subcategories, id: \.self) { sub in
+                            HStack {
+                                Text(sub)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    subcategories.removeAll { $0 == sub }
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundStyle(.red)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                
+                // Delete Category
+                Section {
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Label(store.t("Delete Category", "刪除此分類"), systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(store.t("Edit Category", "編輯分類"))
+            .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancel", "取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Save", "儲存")) {
+                        var updated = originalCategory
+                        updated.nameEN = nameEN.isEmpty ? nameZH : nameEN
+                        updated.nameZH = nameZH.isEmpty ? nameEN : nameZH
+                        updated.icon = selectedIcon
+                        updated.colorName = selectedColorName
+                        updated.subcategories = subcategories
+                        store.updateCategory(updated)
+                        dismiss()
+                    }
+                    .disabled(nameEN.isEmpty && nameZH.isEmpty)
+                }
+            }
+            .alert(store.t("Delete this category?", "確定刪除此分類？"), isPresented: $showDeleteConfirm) {
+                Button(store.t("Cancel", "取消"), role: .cancel) {}
+                Button(store.t("Delete", "刪除"), role: .destructive) {
+                    store.deleteCategory(originalCategory)
+                    dismiss()
+                }
             }
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -147,25 +339,41 @@ struct AddTransactionSheet: View {
     
     @State private var amountText = ""
     @State private var selectedAccountId: UUID?
+    @State private var selectedSubcategory = ""
     @State private var note = ""
     @State private var date = Date()
+    
+    var activeCurrency: String {
+        store.accountCurrency(for: selectedAccountId)
+    }
     
     var body: some View {
         NavigationStack {
             Form {
                 Section(store.t("Amount", "金額")) {
                     HStack {
-                        Text(store.currency).bold()
+                        Text(activeCurrency).bold()
                         TextField("0.00", text: $amountText)
                             .iOSDecimalPad()
                             .font(.title2.bold())
                     }
                 }
                 
+                if !category.subcategories.isEmpty {
+                    Section(store.t("Subcategory", "子分類")) {
+                        Picker(store.t("Subcategory", "子分類"), selection: $selectedSubcategory) {
+                            Text(store.t("None", "無")).tag("")
+                            ForEach(category.subcategories, id: \.self) { sub in
+                                Text(sub).tag(sub)
+                            }
+                        }
+                    }
+                }
+                
                 Section(store.t("Details", "詳細資料")) {
                     Picker(store.t("Account", "帳戶"), selection: $selectedAccountId) {
                         ForEach(store.accounts) { acc in
-                            Text(acc.name).tag(Optional(acc.id))
+                            Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
                         }
                     }
                     DatePicker(store.t("Date", "日期"), selection: $date, displayedComponents: [.date, .hourAndMinute])
@@ -186,6 +394,7 @@ struct AddTransactionSheet: View {
                                 type: category.type,
                                 amount: val,
                                 categoryName: category.localizedName(store.language),
+                                subcategoryName: selectedSubcategory.isEmpty ? nil : selectedSubcategory,
                                 categoryIcon: category.icon,
                                 accountId: accId,
                                 note: note,
@@ -209,6 +418,7 @@ struct AddCategorySheet: View {
     @State private var nameZH = ""
     @State private var type: TransactionType = .expense
     @State private var selectedIcon = "star.fill"
+    @State private var selectedColorName = "orange"
     
     let availableIcons = [
         "fork.knife", "cup.and.saucer.fill", "tram.fill", "car.fill",
@@ -229,13 +439,31 @@ struct AddCategorySheet: View {
                 TextField(store.t("Name (English)", "名稱（英文）"), text: $nameEN)
                 TextField(store.t("Name (Traditional Chinese)", "名稱（繁體中文）"), text: $nameZH)
                 
+                Section(store.t("Color", "顏色")) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 40))], spacing: 12) {
+                        ForEach(CategoryColorOption.allCases, id: \.self) { option in
+                            Circle()
+                                .fill(option.color)
+                                .frame(width: 30, height: 30)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.primary, lineWidth: selectedColorName == option.rawValue ? 3 : 0)
+                                        .padding(-3)
+                                )
+                                .onTapGesture { selectedColorName = option.rawValue }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                
                 Section(store.t("Choose Icon", "選擇圖示")) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 12) {
                         ForEach(availableIcons, id: \.self) { icon in
                             Image(systemName: icon)
                                 .font(.title3)
                                 .frame(width: 44, height: 44)
-                                .background(selectedIcon == icon ? Color.accentColor.opacity(0.25) : Color.clear)
+                                .foregroundStyle(selectedIcon == icon ? CategoryColorOption.color(from: selectedColorName) : Color.primary)
+                                .background(selectedIcon == icon ? CategoryColorOption.color(from: selectedColorName).opacity(0.2) : Color.clear)
                                 .clipShape(Circle())
                                 .onTapGesture { selectedIcon = icon }
                         }
@@ -250,7 +478,7 @@ struct AddCategorySheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(store.t("Add", "新增")) {
-                        store.addCategory(nameEN: nameEN, nameZH: nameZH, icon: selectedIcon, type: type)
+                        store.addCategory(nameEN: nameEN, nameZH: nameZH, icon: selectedIcon, type: type, colorName: selectedColorName)
                         dismiss()
                     }
                     .disabled(nameEN.isEmpty && nameZH.isEmpty)
@@ -260,7 +488,7 @@ struct AddCategorySheet: View {
     }
 }
 
-// MARK: - TAB 2: Account Menu (Centered Net Worth & Transfer)
+// MARK: - TAB 2: Account Menu (Centered Net Worth, Account Detail & Edit)
 struct AccountsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var showTransfer = false
@@ -298,19 +526,23 @@ struct AccountsView: View {
                 }
                 .listRowBackground(Color.clear)
                 
-                // Account List
+                // Selectable Account List
                 Section(store.t("My Accounts", "我的帳戶")) {
                     ForEach(store.accounts) { acc in
-                        HStack {
-                            Image(systemName: acc.icon)
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 30)
-                            Text(acc.name)
-                                .font(.body.weight(.medium))
-                            Spacer()
-                            Text("\(store.currency) \(acc.balance, specifier: "%.2f")")
-                                .bold()
-                                .foregroundStyle(acc.balance >= 0 ? Color.primary : Color.red)
+                        NavigationLink {
+                            AccountDetailView(accountId: acc.id)
+                        } label: {
+                            HStack {
+                                Image(systemName: acc.icon)
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 30)
+                                Text(acc.name)
+                                    .font(.body.weight(.medium))
+                                Spacer()
+                                Text("\(acc.currency) \(acc.balance, specifier: "%.2f")")
+                                    .bold()
+                                    .foregroundStyle(acc.balance >= 0 ? Color.primary : Color.red)
+                            }
                         }
                     }
                 }
@@ -329,6 +561,216 @@ struct AccountsView: View {
     }
 }
 
+// MARK: - Account Detail View (Shows All Account Transactions + Edit Button)
+struct AccountDetailView: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    let accountId: UUID
+    
+    @State private var showEditSheet = false
+    
+    var account: AccountItem? {
+        store.accounts.first(where: { $0.id == accountId })
+    }
+    
+    var accountTransactions: [TransactionRecord] {
+        store.transactions(for: accountId)
+    }
+    
+    var body: some View {
+        Group {
+            if let acc = account {
+                List {
+                    // Account Summary Card
+                    Section {
+                        VStack(spacing: 8) {
+                            Image(systemName: acc.icon)
+                                .font(.largeTitle)
+                                .foregroundStyle(Color.accentColor)
+                            Text(acc.name)
+                                .font(.headline)
+                            Text("\(acc.currency) \(acc.balance, specifier: "%.2f")")
+                                .font(.system(size: 30, weight: .bold, design: .rounded))
+                                .foregroundStyle(acc.balance >= 0 ? Color.primary : Color.red)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
+                    
+                    // Transactions for This Account
+                    Section(store.t("Transactions", "帳戶交易紀錄")) {
+                        if accountTransactions.isEmpty {
+                            Text(store.t("No transactions for this account yet.", "此帳戶暫無交易紀錄。"))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(accountTransactions) { tx in
+                                let isIncomingTransfer = (tx.type == .transfer && tx.toAccountId == acc.id)
+                                let sign = (tx.type == .income || isIncomingTransfer) ? "+" : "-"
+                                let amountColor: Color = (tx.type == .income || isIncomingTransfer) ? .green : .red
+                                
+                                HStack {
+                                    Image(systemName: tx.categoryIcon)
+                                        .foregroundStyle(tx.type == .transfer ? Color.blue : amountColor)
+                                        .frame(width: 28)
+                                    
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        if tx.type == .transfer {
+                                            Text("\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))")
+                                                .font(.body.weight(.medium))
+                                        } else {
+                                            Text(tx.subcategoryName != nil ? "\(tx.categoryName) • \(tx.subcategoryName!)" : tx.categoryName)
+                                                .font(.body.weight(.medium))
+                                        }
+                                        
+                                        HStack(spacing: 6) {
+                                            Text(tx.date.formatted(date: .abbreviated, time: .shortened))
+                                            if !tx.note.isEmpty { Text("• \(tx.note)") }
+                                        }
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+                                    
+                                    Spacer()
+                                    
+                                    Text("\(sign)\(store.formatExactDecimal(tx.amount))")
+                                        .bold()
+                                        .foregroundStyle(amountColor)
+                                }
+                            }
+                            .onDelete { offsets in
+                                for idx in offsets {
+                                    store.deleteTransaction(accountTransactions[idx])
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle(acc.name)
+                .iOSInlineTitle()
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(store.t("Edit", "編輯")) {
+                            showEditSheet = true
+                        }
+                    }
+                }
+                .sheet(isPresented: $showEditSheet) {
+                    EditAccountSheet(account: acc) {
+                        dismiss()
+                    }
+                }
+            } else {
+                Text(store.t("Account not found", "找不到帳戶"))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - Edit Account Sheet (Icon, Name, Currency, Balance)
+struct EditAccountSheet: View {
+    @EnvironmentObject var store: BudgetStore
+    @Environment(\.dismiss) var dismiss
+    
+    let originalAccount: AccountItem
+    let onDeleted: () -> Void
+    
+    @State private var name: String
+    @State private var icon: String
+    @State private var currency: String
+    @State private var balanceText: String
+    @State private var showDeleteConfirm = false
+    
+    let availableIcons = [
+        "building.columns.fill", "building.columns", "creditcard.fill",
+        "wallet.pass.fill", "qrcode", "banknote.fill", "dollarsign.circle.fill",
+        "iphone", "applelogo", "briefcase.fill"
+    ]
+    
+    init(account: AccountItem, onDeleted: @escaping () -> Void) {
+        self.originalAccount = account
+        self.onDeleted = onDeleted
+        _name = State(initialValue: account.name)
+        _icon = State(initialValue: account.icon)
+        _currency = State(initialValue: account.currency)
+        _balanceText = State(initialValue: String(account.balance))
+    }
+    
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(store.t("Account Info", "帳戶資料")) {
+                    TextField(store.t("Account Name", "帳戶名稱"), text: $name)
+                    
+                    Picker(store.t("Currency", "貨幣"), selection: $currency) {
+                        ForEach(BudgetStore.supportedCurrencies, id: \.self) { cur in
+                            Text(cur).tag(cur)
+                        }
+                    }
+                    
+                    HStack {
+                        Text(store.t("Balance", "餘額"))
+                        Spacer()
+                        TextField("0.00", text: $balanceText)
+                            .iOSDecimalPad()
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                
+                Section(store.t("Icon", "圖示")) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 12) {
+                        ForEach(availableIcons, id: \.self) { ic in
+                            Image(systemName: ic)
+                                .font(.title3)
+                                .frame(width: 44, height: 44)
+                                .foregroundStyle(icon == ic ? Color.accentColor : Color.primary)
+                                .background(icon == ic ? Color.accentColor.opacity(0.2) : Color.clear)
+                                .clipShape(Circle())
+                                .onTapGesture { icon = ic }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                
+                Section {
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Label(store.t("Delete Account", "刪除此帳戶"), systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(store.t("Edit Account", "編輯帳戶"))
+            .iOSInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(store.t("Cancel", "取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(store.t("Save", "儲存")) {
+                        var updated = originalAccount
+                        updated.name = name
+                        updated.icon = icon
+                        updated.currency = currency
+                        updated.balance = Double(balanceText) ?? originalAccount.balance
+                        store.updateAccount(updated)
+                        dismiss()
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || Double(balanceText) == nil)
+                }
+            }
+            .alert(store.t("Delete this account?", "確定刪除此帳戶？"), isPresented: $showDeleteConfirm) {
+                Button(store.t("Cancel", "取消"), role: .cancel) {}
+                Button(store.t("Delete", "刪除"), role: .destructive) {
+                    store.deleteAccount(originalAccount)
+                    dismiss()
+                    onDeleted()
+                }
+            }
+        }
+    }
+}
+
 struct TransferSheet: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
@@ -343,16 +785,16 @@ struct TransferSheet: View {
             Form {
                 Picker(store.t("From Account", "轉出帳戶"), selection: $fromAccountId) {
                     ForEach(store.accounts) { acc in
-                        Text(acc.name).tag(Optional(acc.id))
+                        Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
                     }
                 }
                 Picker(store.t("To Account", "轉入帳戶"), selection: $toAccountId) {
                     ForEach(store.accounts) { acc in
-                        Text(acc.name).tag(Optional(acc.id))
+                        Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
                     }
                 }
                 HStack {
-                    Text(store.currency).bold()
+                    Text(store.accountCurrency(for: fromAccountId)).bold()
                     TextField("0.00", text: $amountText)
                         .iOSDecimalPad()
                 }
@@ -398,6 +840,7 @@ struct AddAccountSheet: View {
     
     @State private var name = ""
     @State private var balanceText = "0"
+    @State private var currency = "HKD"
     @State private var icon = "building.columns.fill"
     let icons = ["building.columns.fill", "creditcard.fill", "wallet.pass.fill", "qrcode", "banknote.fill"]
     
@@ -405,6 +848,11 @@ struct AddAccountSheet: View {
         NavigationStack {
             Form {
                 TextField(store.t("Account Name", "帳戶名稱"), text: $name)
+                Picker(store.t("Currency", "貨幣"), selection: $currency) {
+                    ForEach(BudgetStore.supportedCurrencies, id: \.self) { cur in
+                        Text(cur).tag(cur)
+                    }
+                }
                 TextField(store.t("Initial Balance", "初始餘額"), text: $balanceText)
                     .iOSDecimalPad()
                 Picker(store.t("Icon", "圖示"), selection: $icon) {
@@ -414,13 +862,14 @@ struct AddAccountSheet: View {
                 }
             }
             .navigationTitle(store.t("New Account", "新增帳戶"))
+            .onAppear { currency = store.currency }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(store.t("Cancel", "取消")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(store.t("Save", "儲存")) {
-                        store.addAccount(name: name, icon: icon, initialBalance: Double(balanceText) ?? 0)
+                        store.addAccount(name: name, icon: icon, initialBalance: Double(balanceText) ?? 0, currency: currency)
                         dismiss()
                     }
                     .disabled(name.isEmpty)
@@ -430,7 +879,7 @@ struct AddAccountSheet: View {
     }
 }
 
-// MARK: - TAB 3: Transactions Menu (Color-Coded Calendar + Summary + Full List)
+// MARK: - TAB 3: Transactions Menu (Exact-Decimal Calendar + Summary + Full List)
 struct TransactionsView: View {
     @EnvironmentObject var store: BudgetStore
     @State private var currentMonth = Date()
@@ -462,17 +911,17 @@ struct TransactionsView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 
-                // Calendar Grid
+                // Calendar Grid (Exact Unrounded Decimals)
                 CalendarMonthGrid(month: currentMonth, transactions: monthTransactions)
                     .padding(.horizontal, 8)
                 
                 // Bottom of Calendar: Income | Expense | Balance
                 HStack {
-                    SummaryMetric(title: store.t("Income", "收入"), amount: monthIncome, color: .green, currency: store.currency)
+                    SummaryMetric(title: store.t("Income", "收入"), amountText: store.formatExactDecimal(monthIncome), color: .green)
                     Divider().frame(height: 32)
-                    SummaryMetric(title: store.t("Expense", "支出"), amount: monthExpense, color: .red, currency: store.currency)
+                    SummaryMetric(title: store.t("Expense", "支出"), amountText: store.formatExactDecimal(monthExpense), color: .red)
                     Divider().frame(height: 32)
-                    SummaryMetric(title: store.t("Balance", "結餘"), amount: monthIncome - monthExpense, color: .primary, currency: store.currency)
+                    SummaryMetric(title: store.t("Balance", "結餘"), amountText: store.formatExactDecimal(monthIncome - monthExpense), color: .primary)
                 }
                 .padding(.vertical, 10)
                 .background(Color.cardBackground)
@@ -486,10 +935,13 @@ struct TransactionsView: View {
                                 .frame(width: 28)
                             
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(tx.type == .transfer
-                                     ? "\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))"
-                                     : tx.categoryName)
-                                    .font(.body.weight(.medium))
+                                if tx.type == .transfer {
+                                    Text("\(store.accountName(for: tx.accountId)) → \(store.accountName(for: tx.toAccountId))")
+                                        .font(.body.weight(.medium))
+                                } else {
+                                    Text(tx.subcategoryName != nil ? "\(tx.categoryName) • \(tx.subcategoryName!)" : tx.categoryName)
+                                        .font(.body.weight(.medium))
+                                }
                                 
                                 HStack(spacing: 6) {
                                     Text(tx.date.formatted(date: .abbreviated, time: .shortened))
@@ -501,7 +953,7 @@ struct TransactionsView: View {
                             
                             Spacer()
                             
-                            Text("\(tx.type == .expense ? "-" : (tx.type == .income ? "+" : ""))\(tx.amount, specifier: "%.2f")")
+                            Text("\(tx.type == .expense ? "-" : (tx.type == .income ? "+" : ""))\(store.formatExactDecimal(tx.amount))")
                                 .bold()
                                 .foregroundStyle(colorFor(tx.type))
                         }
@@ -542,22 +994,24 @@ struct TransactionsView: View {
 
 struct SummaryMetric: View {
     let title: String
-    let amount: Double
+    let amountText: String
     let color: Color
-    let currency: String
     
     var body: some View {
         VStack(spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text("\(amount, specifier: "%.0f")")
+            Text(amountText)
                 .font(.subheadline.bold())
                 .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
     }
 }
 
 struct CalendarMonthGrid: View {
+    @EnvironmentObject var store: BudgetStore
     let month: Date
     let transactions: [TransactionRecord]
     private let calendar = Calendar.current
@@ -596,18 +1050,26 @@ struct CalendarMonthGrid: View {
                             Text("\(calendar.component(.day, from: date))")
                                 .font(.caption2.bold())
                             if inc > 0 {
-                                Text("+\(Int(inc))").font(.system(size: 8)).foregroundStyle(.green).lineLimit(1)
+                                Text("+\(store.formatExactDecimal(inc))")
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(.green)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.5)
                             }
                             if exp > 0 {
-                                Text("-\(Int(exp))").font(.system(size: 8)).foregroundStyle(.red).lineLimit(1)
+                                Text("-\(store.formatExactDecimal(exp))")
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(.red)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.5)
                             }
                         }
-                        .frame(height: 36, alignment: .top)
+                        .frame(height: 40, alignment: .top)
                         .frame(maxWidth: .infinity)
                         .background(calendar.isDateInToday(date) ? Color.accentColor.opacity(0.15) : Color.clear)
                         .cornerRadius(6)
                     } else {
-                        Color.clear.frame(height: 36)
+                        Color.clear.frame(height: 40)
                     }
                 }
             }
@@ -630,7 +1092,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // Appearance & Language
                 Section(store.t("Preferences", "偏好設定")) {
                     Picker(store.t("Language", "語言"), selection: $store.language) {
                         ForEach(AppLanguage.allCases, id: \.self) { lang in
@@ -646,15 +1107,14 @@ struct SettingsView: View {
                     }
                     .onChange(of: store.theme) { _, _ in store.save() }
                     
-                    Picker(store.t("Currency", "貨幣"), selection: $store.currency) {
-                        ForEach(["HKD", "USD", "TWD", "CNY", "JPY"], id: \.self) { cur in
+                    Picker(store.t("Default Currency", "預設貨幣"), selection: $store.currency) {
+                        ForEach(BudgetStore.supportedCurrencies, id: \.self) { cur in
                             Text(cur).tag(cur)
                         }
                     }
                     .onChange(of: store.currency) { _, _ in store.save() }
                 }
                 
-                // Monthly Budget Feature
                 Section(store.t("Monthly Budget", "每月預算")) {
                     HStack {
                         Text(store.t("Target Limit", "預算上限"))
@@ -667,13 +1127,12 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ProgressView(value: min(currentMonthExpense, store.monthlyBudget), total: max(store.monthlyBudget, 1))
                             .tint(currentMonthExpense > store.monthlyBudget ? .red : .green)
-                        Text("\(store.t("Spent this month:", "本月已支出：")) \(store.currency) \(currentMonthExpense, specifier: "%.0f") / \(store.monthlyBudget, specifier: "%.0f")")
+                        Text("\(store.t("Spent this month:", "本月已支出：")) \(store.currency) \(store.formatExactDecimal(currentMonthExpense)) / \(store.formatExactDecimal(store.monthlyBudget))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
                 
-                // Data Backup & Export
                 Section(store.t("Data & Shortcuts", "資料與捷徑")) {
                     ShareLink(item: store.exportCSV(), preview: SharePreview("BudgetExport.csv")) {
                         Label(store.t("Export Transactions (CSV)", "匯出收支紀錄 (CSV)"), systemImage: "square.and.arrow.up")
@@ -695,7 +1154,7 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Cross-Platform Helpers (Prevents iOS/macOS Build Errors)
+// MARK: - Cross-Platform Helpers
 extension Color {
     static var cardBackground: Color {
         #if os(iOS)
