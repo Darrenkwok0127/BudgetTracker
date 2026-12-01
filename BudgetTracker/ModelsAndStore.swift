@@ -251,7 +251,7 @@ struct BudgetBackupDocument: FileDocument {
 // MARK: - Main Store
 class BudgetStore: ObservableObject {
     static let shared = BudgetStore()
-    static let supportedCurrencies = ["HKD", "USD", "TWD", "CNY", "JPY", "EUR", "GBP"]
+    static let supportedCurrencies = ["HKD", "AUD", "USD", "TWD", "CNY", "JPY", "EUR", "GBP"]
     
     @Published var categories: [CategoryItem] = []
     @Published var accounts: [AccountItem] = []
@@ -415,8 +415,8 @@ class BudgetStore: ObservableObject {
     func detectTransactionType(from text: String) -> TransactionType {
         let lower = text.lowercased()
         
-        // 1. Explicit "+" currency prefix (e.g., +HK$200, +$50, +HKD 100) -> ALWAYS Income (+)
-        if lower.range(of: #"\+\s*(?:hk\$|hkd|usd|\$|港元|港幣)?\s*[0-9]"#, options: .regularExpression) != nil {
+        // 1. Explicit "+" currency prefix (e.g., +HK$200, +A$50, +AUD 100) -> ALWAYS Income (+)
+        if lower.range(of: #"\+\s*(?:hk\$|a\$|au\$|hkd|aud|usd|\$|港元|港幣|澳元|澳幣)?\s*[0-9]"#, options: .regularExpression) != nil {
             return .income
         }
         
@@ -452,7 +452,7 @@ class BudgetStore: ObservableObject {
         // 3. Self-Transfer / Octopus Auto-Add Value (between your own 2 accounts)
         let transferKeywords = [
             "auto-add value", "auto add value", "top up", "top-up", "reloaded",
-            "自動增值", "已增值", "八達通增值", "轉帳至自己", "內部轉帳"
+            "自動增值", "已增值", "八達通增值", "轉帳至自己", "內部轉帳", "增值"
         ]
         if transferKeywords.contains(where: { lower.contains($0) }) {
             return .transfer
@@ -586,8 +586,8 @@ class BudgetStore: ObservableObject {
     
     func parseAmount(from text: String) -> Double? {
         let patterns = [
-            "(?:HK\\$|HKD|USD|RMB|CNY|港元|港幣|\\$)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)",
-            "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)\\s*(?:HKD|港元|港幣|元)",
+            "(?:HK\\$|A\\$|AU\\$|HKD|AUD|USD|RMB|CNY|港元|港幣|澳元|澳幣|\\$)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)",
+            "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)\\s*(?:HKD|AUD|港元|港幣|澳元|澳幣|元)",
             "([0-9]+(?:,[0-9]{3})*\\.[0-9]{1,2})",
             "([0-9]+(?:\\.[0-9]+)?)"
         ]
@@ -634,7 +634,7 @@ class BudgetStore: ObservableObject {
             return categories.first(where: { $0.type == .income })
         }
         let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "鐵路", "港鐵", "巴士", "小巴", "電車", "渡輪", "八達通"]
-        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡"]
+        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡", "消費"]
         
         if transportKeys.contains(where: { lower.contains($0) }) {
             return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通")) })
@@ -733,18 +733,18 @@ class BudgetStore: ObservableObject {
     }
     
     func currencySymbol(for code: String) -> String {
-        switch code {
-        case "HKD": return "HK$"
-        case "USD": return "US$"
-        case "TWD": return "NT$"
-        case "CNY": return "¥"
-        case "JPY": return "¥"
-        case "EUR": return "€"
-        case "GBP": return "£"
-        default: return code + " "
+            switch code {
+            case "HKD": return "HK$"
+            case "AUD": return "A$"
+            case "USD": return "US$"
+            case "TWD": return "NT$"
+            case "CNY": return "¥"
+            case "JPY": return "¥"
+            case "EUR": return "€"
+            case "GBP": return "£"
+            default: return code + " "
         }
     }
-    
     // MARK: - Exact Decimal Formatting (No Rounding)
     func formatExactDecimal(_ value: Double) -> String {
         let formatter = NumberFormatter()
