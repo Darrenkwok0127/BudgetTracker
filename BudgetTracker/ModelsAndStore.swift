@@ -421,7 +421,9 @@ class BudgetStore: ObservableObject {
         }
         
         // 2. Incoming / Received money from others -> ALWAYS Income (+)
-        let expenseKeyword = ["支付", "支付至"]
+        let expenseKeyword = [
+            "支付", "支付至"
+        ]
         let incomeKeywords = [
             // English (PayMe, HSBC, FPS, AlipayHK, BOCHK, etc.)
             "paid you", "has paid you", "sent you", "transferred to you",
@@ -478,7 +480,7 @@ class BudgetStore: ObservableObject {
         }
         
         let lower = fullText.lowercased()
-        let ignoreKeywords = ["otp", "one-time password", "驗證碼", "verification code", "promotion", "優惠", "coupon"]
+        let ignoreKeywords = ["otp", "one-time password", "驗證碼", "verification code", "promotion", "優惠", "coupon", "已讀取卡", "沒有收費"]
         if ignoreKeywords.contains(where: { lower.contains($0) }) {
             return t("Ignored non-payment notification.", "已略過非付款通知。")
         }
@@ -631,7 +633,7 @@ class BudgetStore: ObservableObject {
         if type == .income {
             return categories.first(where: { $0.type == .income })
         }
-        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "港鐵", "巴士", "小巴", "電車", "渡輪", "八達通"]
+        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "鐵路", "港鐵", "巴士", "小巴", "電車", "渡輪", "八達通"]
         let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡"]
         
         if transportKeys.contains(where: { lower.contains($0) }) {
