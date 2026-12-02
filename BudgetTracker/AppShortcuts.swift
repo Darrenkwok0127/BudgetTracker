@@ -51,32 +51,61 @@ struct LogPaymentNotificationIntent: AppIntent {
 // MARK: - 2. Silent Apple Wallet Transaction Trigger -> Main Menu Pending Area
 struct AutoLogPaymentIntent: AppIntent {
     static var title: LocalizedStringResource = "Auto Log Apple Pay / Octopus"
-    static var description = IntentDescription("Silently captures Apple Pay or Octopus transactions into your Main Menu Pending Area.")
+    static var description = IntentDescription("Silently captures Apple Pay or Octopus transactions into your Main Menu Pending Area. Ignores taps with no amount.")
     
+    // Optional String? stops Shortcuts from prompting you to type an amount
+    // and directly accepts Wallet currency values like "HK$3.40" or "A$4.50"
     @Parameter(title: "Amount")
-    var amount: Double
+    var amount: String?
     
-    @Parameter(title: "Merchant / Transit Name", default: "Octopus")
-    var merchant: String
+    @Parameter(title: "Merchant / Transit Name")
+    var merchant: String?
     
-    @Parameter(title: "Card / Account Name", default: "Octopus")
-    var cardName: String
+    @Parameter(title: "Card / Account Name")
+    var cardName: String?
+    
+    static var parameterSummary: some ParameterSummary {
+        Summary("Auto log \(\.$amount) at \(\.$merchant) with \(\.$cardName)")
+    }
     
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult {
         let store = BudgetStore.shared
         store.load()
         
-        let syntheticBody = "\(cardName) \(merchant) HK$\(store.formatExactDecimal(amount))"
-        let resultMessage = store.capturePaymentNotification(
-            appName: cardName,
-            title: merchant,
+        // Ignore detection if Wallet sent no amount (e.g., MTR entry / card read / $0)
+        guard let rawAmount = amount?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawAmount.isEmpty,
+              let parsedAmount = store.parseAmount(from: rawAmount),
+              parsedAmount > 0 else {
+            return .result()
+        }
+        
+        let resolvedMerchant = (merchant?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? merchant!
+            : "Octopus"
+        let resolvedCard = (cardName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? cardName!
+            : "Octopus"
+        
+        // Keep Wallet's currency symbol if present (e.g., HK$3.40 / A$5.00), otherwise use app default
+        let amountWithCurrency = (rawAmount.contains("$") || rawAmount.range(of: "[A-Za-z]", options: .regularExpression) != nil)
+            ? rawAmount
+            : "\(store.currencySymbol(for: store.currency))\(store.formatExactDecimal(parsedAmount))"
+        
+        let syntheticBody = "\(resolvedCard) \(resolvedMerchant) \(amountWithCurrency)"
+        
+        store.capturePaymentNotification(
+            appName: resolvedCard,
+            title: resolvedMerchant,
             body: syntheticBody,
             forcePending: true
         )
-        return .result(dialog: "\(resultMessage)")
+        
+        return .result()
     }
 }
+
 
 // MARK: - 3. "Global Log" Shortcut (Manual with Confirmation)
 struct GlobalLogIntent: AppIntent {
