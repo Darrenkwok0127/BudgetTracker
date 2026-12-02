@@ -497,88 +497,112 @@ class BudgetStore: ObservableObject {
             return .expense
         }
     
-    // MARK: - 2. Capture Notification + Merge Twin Octopus/HSBC Top-Up Alerts
+    // MARK: - Capture Notification (Title + Subtitle + Body + App)
         @discardableResult
         func capturePaymentNotification(
             appName: String,
             title: String,
+            subtitle: String = "",
             body: String,
             overrideAccountId: UUID? = nil,
             forcePending: Bool = true
         ) -> String {
-            let fullText = [appName, title, body]
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let cleanApp = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanSubtitle = subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let fullText = [cleanApp, cleanTitle, cleanSubtitle, cleanBody]
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
-            
+
             guard !fullText.isEmpty else {
                 return t("Empty notification text.", "通知內容為空。")
             }
-            
+
             let lower = fullText.lowercased()
             let ignoreKeywords = ["otp", "one-time password", "驗證碼", "verification code", "promotion", "優惠", "coupon", "已讀取卡", "沒有收費"]
             if ignoreKeywords.contains(where: { lower.contains($0) }) {
                 return t("Ignored non-payment notification.", "已略過非付款通知。")
             }
-            
-            guard let amount = parseAmount(from: fullText), amount > 0 else {
-                return t("No payment amount found in notification.", "通知中找不到金額。")
+
+            // Remove balance text from body so "你的新餘額為HK$53.30" is NEVER mistaken for an expense
+            let bodyWithoutBalance = stripBalanceText(from: cleanBody)
+
+            // Priority for Amount:
+            // 1. Subtitle (e.g., Octopus "巴士：HK$4.3", "消費：HK$9.50", "增值：HK$250.00")
+            // 2. Cleaned Body (e.g., Apple Pay "HK$94.3", HSBC "支付HKD46.00", PayMe "港幣1.00元")
+            // 3. Title (fallback)
+            let amount = parseAmount(from: cleanSubtitle)
+                ?? parseAmount(from: bodyWithoutBalance)
+                ?? parseAmount(from: cleanTitle)
+
+            guard let amount = amount, amount > 0 else {
+                return t("No payment amount found in notification.", "通知中找不到交易金額。")
             }
-            
-            let txType = detectTransactionType(from: fullText)
+
+            // Detect type using title + subtitle + cleaned body
+            let detectionText = [cleanTitle, cleanSubtitle, bodyWithoutBalance]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            let txType = detectTransactionType(from: detectionText)
+
             let isWalletTopUp = lower.contains("增值") || lower.contains("auto-add value") || lower.contains("auto add value")
             let isBankDDA = lower.contains("直接付款授權") || lower.contains("direct debit")
-            
+
             let matchedAccount: AccountItem? = {
                 if let overrideId = overrideAccountId,
                    let acc = accounts.first(where: { $0.id == overrideId }) {
                     return acc
                 }
-                return smartMatchAccount(sourceHint: appName, text: fullText)
+                // Prefer title + cleaned body + appName so "HSBC" in "銀包" matches HSBC, not Octopus
+                return smartMatchAccount(sourceHint: cleanTitle.isEmpty ? cleanApp : cleanTitle, text: "\(cleanSubtitle) \(bodyWithoutBalance) \(cleanApp)")
             }()
-            
+
             guard let primaryAcc = matchedAccount else {
                 return t("No account available.", "找不到可用帳戶。")
             }
-            
-            let cleanNote = body.isEmpty ? title : body
-            let shortNote = "Auto: \(cleanNote.prefix(50))"
-            
+
+            // Build clean note from Title + Subtitle (or Body if Subtitle is empty)
+            let noteParts: [String] = {
+                if !cleanSubtitle.isEmpty {
+                    return [cleanTitle, cleanSubtitle].filter { !$0.isEmpty }
+                }
+                return [cleanTitle, cleanBody].filter { !$0.isEmpty }
+            }()
+            let displayDetail = noteParts.joined(separator: " • ")
+            let shortNote = "Auto: \(displayDetail.prefix(55))"
+
             // Smart Merge for Twin Top-Up Alerts (Wallet "增值" + HSBC "直接付款授權")
-            // Prevents double counting when both arrive within 5 minutes (300s) for the same amount
             if txType == .transfer || isWalletTopUp || isBankDDA {
                 let mergeWindow: TimeInterval = 300
-                
-                // 1. If already confirmed in main transactions within 5 mins, skip duplicate
+
                 if transactions.contains(where: {
                     $0.type == .transfer && $0.amount == amount && abs($0.date.timeIntervalSinceNow) < mergeWindow
                 }) {
                     return t("Duplicate top-up already recorded.", "已略過重複的增值通知。")
                 }
-                
-                // 2. If a matching pending transfer exists within 5 mins, MERGE into it!
+
                 if let existingIdx = pendingTransactions.firstIndex(where: {
                     $0.type == .transfer && $0.amount == amount && abs($0.date.timeIntervalSinceNow) < mergeWindow
                 }) {
                     if isBankDDA {
-                        // HSBC DDA gives us the exact source bank account (e.g. HSBC 470)
                         pendingTransactions[existingIdx].accountId = primaryAcc.id
                     } else if isWalletTopUp {
-                        // Wallet notification confirms the destination is Octopus
                         if let octopusAcc = accounts.first(where: {
                             $0.name.lowercased().contains("octopus") || $0.name.contains("八達通")
                         }) {
                             pendingTransactions[existingIdx].toAccountId = octopusAcc.id
                         }
                     }
-                    if !pendingTransactions[existingIdx].note.contains(cleanNote.prefix(12)) {
-                        pendingTransactions[existingIdx].note += " | \(cleanNote.prefix(25))"
+                    if !pendingTransactions[existingIdx].note.contains(displayDetail.prefix(12)) {
+                        pendingTransactions[existingIdx].note += " | \(displayDetail.prefix(25))"
                     }
                     save()
                     return t("Merged twin top-up notification (no double count).", "已合併重複的八達通／銀行增值通知。")
                 }
             }
-            
+
             // Determine From / To accounts for Transfers
             var fromAccountId = primaryAcc.id
             var toAccountId: UUID? = nil
@@ -587,26 +611,27 @@ class BudgetStore: ObservableObject {
                     $0.name.lowercased().contains("octopus") || $0.name.contains("八達通")
                 })
                 if isBankDDA {
-                    // HSBC DDA: FROM matched bank (e.g. HSBC 470) -> TO Octopus
                     fromAccountId = primaryAcc.id
                     toAccountId = octopusAcc?.id ?? accounts.first(where: { $0.id != primaryAcc.id })?.id
                 } else {
-                    // Wallet "增值": FROM Bank/Credit Card -> TO Octopus
                     toAccountId = octopusAcc?.id ?? primaryAcc.id
                     fromAccountId = accounts.first(where: {
                         $0.id != toAccountId && ($0.name.lowercased().contains("hsbc") || $0.name.lowercased().contains("bank") || $0.name.lowercased().contains("credit"))
                     })?.id ?? accounts.first(where: { $0.id != toAccountId })?.id ?? primaryAcc.id
                 }
             }
-            
-            let matchedCat = smartMatchCategory(merchantOrText: fullText, type: txType)
+
+            // Match category using Subtitle FIRST (so "八達通" + "消費：HK$9.50" matches Food/Shopping, while "八達通" + "巴士：HK$4.3" matches Transport)
+            let categorySearchText = !cleanSubtitle.isEmpty ? "\(cleanSubtitle) \(bodyWithoutBalance)" : detectionText
+            let matchedCat = smartMatchCategory(merchantOrText: categorySearchText, type: txType)
+
             let catName: String = (txType == .transfer)
                 ? t("Transfer", "轉帳")
                 : (matchedCat?.localizedName(language) ?? (txType == .income ? t("Income", "收入") : t("Shopping", "購物")))
             let catIcon: String = (txType == .transfer)
                 ? "arrow.left.arrow.right"
                 : (matchedCat?.icon ?? (txType == .income ? "banknote.fill" : "cart.fill"))
-            
+
             // Standard deduplication within 8 seconds
             if let latest = pendingTransactions.first,
                latest.accountId == fromAccountId,
@@ -615,26 +640,26 @@ class BudgetStore: ObservableObject {
                abs(latest.date.timeIntervalSinceNow) < 8 {
                 return t("Duplicate pending payment skipped.", "已略過重複待確認通知。")
             }
-            
+
             let record = TransactionRecord(
                 type: txType,
                 amount: amount,
                 date: Date(),
                 categoryName: catName,
-                subcategoryName: smartMatchSubcategory(merchantOrText: fullText, category: matchedCat),
+                subcategoryName: smartMatchSubcategory(merchantOrText: categorySearchText, category: matchedCat),
                 categoryIcon: catIcon,
                 accountId: fromAccountId,
                 toAccountId: toAccountId,
                 ledgerId: activeLedgerId,
                 note: shortNote
             )
-            
+
             let sign = (txType == .income) ? "+" : (txType == .transfer ? "⇄" : "-")
             let displayAccName = (txType == .transfer)
                 ? "\(accountName(for: fromAccountId)) → \(accountName(for: toAccountId))"
                 : primaryAcc.name
             let summary = "\(sign)\(primaryAcc.currency) \(formatExactDecimal(amount)) • \(catName) (\(displayAccName))"
-            
+
             if forcePending || !isAutoSaveCapturedPayments {
                 pendingTransactions.insert(record, at: 0)
                 save()
@@ -654,6 +679,12 @@ class BudgetStore: ObservableObject {
                 }
                 return summary
             }
+        }
+
+        // Strips "你的新餘額為HK$53.30" / "New balance is $53.30" so balances aren't parsed as spending
+        private func stripBalanceText(from text: String) -> String {
+            let pattern = #"(?:你的新餘額為|新餘額為|剩餘餘額為|最新餘額為|餘額為|new balance(?:\s+is)?|remaining balance(?:\s+is)?|available balance(?:\s+is)?)\s*(?:HKD\$|HK\$|AUD\$|A\$|AU\$|HKD|AUD|USD|\$|港元|港幣|澳元)?\s*[0-9,]+(?:\.[0-9]+)?[。.]?"#
+            return text.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
         }
 
     func requestNotificationPermission() {
@@ -692,81 +723,78 @@ class BudgetStore: ObservableObject {
             return nil
         }
     
-    // MARK: - 4. Smart Account Matcher (Matches "195", "470", & User Account Names)
+    // MARK: - Smart Account Matcher (No longer lets "銀包" hijack HSBC Apple Pay!)
         func smartMatchAccount(sourceHint: String, text: String) -> AccountItem? {
             let combined = (sourceHint + " " + text).lowercased()
-            
+
             var bestAccount: AccountItem? = nil
             var bestScore = 0
-            
+
             let aliasGroups: [(textKeywords: [String], accountKeywords: [String])] = [
-                (["octopus", "八達通", "wallet", "錢包", "kmb", "九巴", "citybus", "城巴", "mtr", "港鐵", "增值"], ["octopus", "八達通"]),
-                (["alipay", "支付寶"], ["alipay", "支付寶"]),
+                // Note: "銀包"/"wallet" intentionally removed so HSBC Apple Pay inside Wallet matches HSBC
+                (["octopus", "八達通", "kmb", "九巴", "citybus", "城巴", "mtr", "港鐵", "增值"], ["octopus", "八達通"]),
+                (["alipayhk", "支付寶"], ["alipayhk", "支付寶"]),
                 (["payme"], ["payme"]),
                 (["hsbc", "匯豐", "滙豐", "轉數快", "直接付款授權"], ["hsbc", "匯豐", "滙豐", "bank"]),
                 (["bochk", "中銀", "hang seng", "恒生", "mox", "za bank"], ["bank", "銀行"]),
                 (["apple pay", "visa", "mastercard", "amex", "credit"], ["credit", "card", "信用卡"])
             ]
-            
+
             for acc in accounts {
                 var score = 0
                 let accLower = acc.name.lowercased()
-                
-                // Full account name match
+
                 if combined.contains(accLower) {
                     score += 80
                 }
-                
-                // Tokenize user's account name (e.g., "HSBC 195" -> ["hsbc", "195"])
+
                 let tokens = accLower.components(separatedBy: CharacterSet.alphanumerics.inverted)
                     .filter { $0.count >= 2 }
-                
+
                 for token in tokens {
                     let isNumeric = token.allSatisfy { $0.isNumber }
                     if isNumeric {
-                        // Match account number digits like "195-" or "470-" or standalone "195"
                         let pattern = "(?:^|[^0-9])" + NSRegularExpression.escapedPattern(for: token) + "(?:[^0-9]|$)"
                         if combined.range(of: pattern, options: .regularExpression) != nil {
                             score += 100
                         }
                     } else if combined.contains(token) {
-                        score += 20
+                        score += 25
                     }
                 }
-                
-                // Alias matching (e.g. "八達通" -> "Octopus", "匯豐" -> "HSBC")
+
                 for group in aliasGroups {
                     if group.textKeywords.contains(where: { combined.contains($0) }) &&
                        group.accountKeywords.contains(where: { accLower.contains($0) }) {
                         score += 15
                     }
                 }
-                
+
                 if score > bestScore {
                     bestScore = score
                     bestAccount = acc
                 }
             }
-            
+
             return bestAccount ?? accounts.first
         }
     
     func smartMatchCategory(merchantOrText: String, type: TransactionType = .expense) -> CategoryItem? {
-        let lower = merchantOrText.lowercased()
-        if type == .income {
-            return categories.first(where: { $0.type == .income })
+            let lower = merchantOrText.lowercased()
+            if type == .income {
+                return categories.first(where: { $0.type == .income })
+            }
+            let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "九巴", "城巴", "鐵路", "港鐵", "巴士", "小巴", "電車", "渡輪"]
+            let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡", "消費"]
+
+            if transportKeys.contains(where: { lower.contains($0) }) {
+                return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通")) })
+            }
+            if foodKeys.contains(where: { lower.contains($0) }) {
+                return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("food") || $0.nameZH.contains("餐飲")) })
+            }
+            return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("shop") || $0.nameZH.contains("購物")) }) ?? categories.first(where: { $0.type == .expense })
         }
-        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "octopus", "九巴", "城巴", "鐵路", "港鐵", "巴士", "小巴", "電車", "渡輪", "八達通"]
-        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡", "消費"]
-        
-        if transportKeys.contains(where: { lower.contains($0) }) {
-            return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通")) })
-        }
-        if foodKeys.contains(where: { lower.contains($0) }) {
-            return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("food") || $0.nameZH.contains("餐飲")) })
-        }
-        return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("shop") || $0.nameZH.contains("購物")) }) ?? categories.first(where: { $0.type == .expense })
-    }
     
     func smartMatchSubcategory(merchantOrText: String, category: CategoryItem?) -> String? {
         guard let cat = category, !cat.subcategories.isEmpty else { return nil }

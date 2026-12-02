@@ -12,23 +12,25 @@ enum ShortcutTransactionType: String, AppEnum {
     ]
 }
 
-// MARK: - 1. Silent iOS 27 Notification Trigger -> Main Menu Pending Area
+// MARK: - 1. Silent iOS 27 Notification Trigger (Title + Subtitle + Body + App)
 struct LogPaymentNotificationIntent: AppIntent {
     static var title: LocalizedStringResource = "Log Payment Notification"
-    static var description = IntentDescription("Silently captures a payment notification (+ / - / transfer) and places it in your Main Menu Pending Area for review.")
-    
-    @Parameter(title: "Notification Body / Text")
-    var notificationBody: String
+    static var description = IntentDescription("Silently captures payment notifications using Title, Subtitle, Body, and App Name into your Main Menu Pending Area.")
     
     @Parameter(title: "Notification Title", default: "")
     var notificationTitle: String
+    
+    @Parameter(title: "Notification Subtitle", default: "")
+    var notificationSubtitle: String
+    
+    @Parameter(title: "Notification Body", default: "")
+    var notificationBody: String
     
     @Parameter(title: "App Name (Optional)", default: "")
     var appName: String
     
     static var parameterSummary: some ParameterSummary {
-        Summary("Capture payment from \(\.$notificationBody)") {
-            \.$notificationTitle
+        Summary("Capture payment: \(\.$notificationTitle) | \(\.$notificationSubtitle) | \(\.$notificationBody)") {
             \.$appName
         }
     }
@@ -41,6 +43,7 @@ struct LogPaymentNotificationIntent: AppIntent {
         let resultMessage = store.capturePaymentNotification(
             appName: appName,
             title: notificationTitle,
+            subtitle: notificationSubtitle,
             body: notificationBody,
             forcePending: true
         )
