@@ -27,6 +27,10 @@ struct ContentView: View {
                 .tabItem {
                     Label(store.t("Settings", "設定"), systemImage: "gearshape.fill")
                 }
+                .onAppear {
+                    NotificationManager.shared.setup()
+                }
+
         }
         .environmentObject(store)
         .preferredColorScheme(store.theme.colorScheme)

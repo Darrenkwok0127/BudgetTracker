@@ -498,15 +498,16 @@ class BudgetStore: ObservableObject {
         }
     
     // MARK: - Capture Notification (Title + Subtitle + Body + App)
-        @discardableResult
-        func capturePaymentNotification(
-            appName: String,
-            title: String,
-            subtitle: String = "",
-            body: String,
-            overrideAccountId: UUID? = nil,
-            forcePending: Bool = true
-        ) -> String {
+    @discardableResult
+    func capturePaymentNotification(
+        appName: String,
+        title: String,
+        subtitle: String = "",
+        body: String,
+        overrideAccountId: UUID? = nil,
+        forcePending: Bool = true,
+        sendSyncNotification: Bool = true
+    ) -> String {
             let cleanApp = appName.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanSubtitle = subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -663,7 +664,7 @@ class BudgetStore: ObservableObject {
             if forcePending || !isAutoSaveCapturedPayments {
                 pendingTransactions.insert(record, at: 0)
                 save()
-                if notifyOnAutoCapture {
+                if sendSyncNotification && notifyOnAutoCapture {
                     sendCaptureNotification(
                         title: t("Pending Transaction — Confirm or Decline", "待確認交易 — 請開啟 App 確認"),
                         body: summary
@@ -674,7 +675,7 @@ class BudgetStore: ObservableObject {
                 transactions.insert(record, at: 0)
                 applyBalanceImpact(for: record, reverse: false)
                 save()
-                if notifyOnAutoCapture {
+                if sendSyncNotification && notifyOnAutoCapture {
                     sendCaptureNotification(title: t("Auto-Recorded", "已自動記帳"), body: summary)
                 }
                 return summary
@@ -698,6 +699,46 @@ class BudgetStore: ObservableObject {
         content.sound = .default
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+    }
+    // Builds and reliably delivers a rich notification for a pending transaction
+    func deliverPendingNotification(for record: TransactionRecord) async {
+        guard notifyOnAutoCapture else { return }
+        
+        let sign = (record.type == .income) ? "+" : (record.type == .transfer ? "⇄" : "-")
+        let cur = accountCurrency(for: record.accountId)
+        let amountStr = formatExactDecimal(record.amount)
+        
+        let typeLabel: String
+        switch record.type {
+        case .expense: typeLabel = t("Pending Expense", "待確認支出")
+        case .income: typeLabel = t("Pending Income", "待確認收入")
+        case .transfer: typeLabel = t("Pending Transfer", "待確認轉帳")
+        }
+        
+        let accountLine: String
+        if record.type == .transfer {
+            accountLine = "\(accountName(for: record.accountId)) → \(accountName(for: record.toAccountId))"
+        } else {
+            let sub = record.subcategoryName.map { " (\($0))" } ?? ""
+            accountLine = "\(accountName(for: record.accountId)) • \(record.categoryName)\(sub)"
+        }
+        
+        let content = UNMutableNotificationContent()
+        content.title = "\(typeLabel): \(sign)\(cur) \(amountStr)"
+        content.subtitle = accountLine
+        content.body = record.note.isEmpty
+            ? t("Hold to Confirm / Decline, or tap to edit.", "長按直接確認／忽略，或點擊開啟編輯。")
+            : "\(record.note)\n" + t("Hold to Confirm / Decline, or tap to edit.", "長按直接確認／忽略，或點擊開啟編輯。")
+        content.sound = .default
+        content.categoryIdentifier = NotificationManager.pendingCategoryID
+        content.userInfo = ["pendingRecordId": record.id.uuidString]
+        
+        let request = UNNotificationRequest(
+            identifier: "pending-\(record.id.uuidString)",
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(request)
     }
     
     // MARK: - 3. Amount Parser (Supports HKD$, HK$, AUD$, A$, 港幣, 澳元)
@@ -1054,3 +1095,71 @@ class BudgetStore: ObservableObject {
         language == .english ? en : zh
     }
 }
+// MARK: - Notification Manager (Foreground Banners + Confirm/Decline Actions)
+class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationManager()
+    
+    static let pendingCategoryID = "PENDING_TRANSACTION_CATEGORY"
+    static let confirmActionID = "CONFIRM_PENDING_ACTION"
+    static let declineActionID = "DECLINE_PENDING_ACTION"
+    
+    func setup() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        
+        let confirmAction = UNNotificationAction(
+            identifier: Self.confirmActionID,
+            title: "Confirm (確認入帳)",
+            options: []
+        )
+        let declineAction = UNNotificationAction(
+            identifier: Self.declineActionID,
+            title: "Decline (忽略)",
+            options: [.destructive]
+        )
+        let category = UNNotificationCategory(
+            identifier: Self.pendingCategoryID,
+            actions: [confirmAction, declineAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([category])
+        
+        // Automatically ask for notification permission on launch
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+    
+    // Allow notification banner to pop up even when the app is open
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+    
+    // Handle Confirm / Decline tapped directly from the notification banner
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        if let idString = userInfo["pendingRecordId"] as? String,
+           let recordId = UUID(uuidString: idString) {
+            DispatchQueue.main.async {
+                let store = BudgetStore.shared
+                store.load()
+                if let pending = store.pendingTransactions.first(where: { $0.id == recordId }) {
+                    if response.actionIdentifier == Self.confirmActionID {
+                        store.confirmPendingTransaction(pending)
+                    } else if response.actionIdentifier == Self.declineActionID {
+                        store.dismissPendingTransaction(pending)
+                    }
+                }
+            }
+        }
+        completionHandler()
+    }
+}
+

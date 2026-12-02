@@ -40,13 +40,23 @@ struct LogPaymentNotificationIntent: AppIntent {
         let store = BudgetStore.shared
         store.load()
         
+        let previousTopId = store.pendingTransactions.first?.id
+        
         let resultMessage = store.capturePaymentNotification(
             appName: appName,
             title: notificationTitle,
             subtitle: notificationSubtitle,
             body: notificationBody,
-            forcePending: true
+            forcePending: true,
+            sendSyncNotification: false
         )
+        
+        // Await rich notification delivery if a new pending record was added or merged
+        if let latest = store.pendingTransactions.first,
+           latest.id != previousTopId || abs(latest.date.timeIntervalSinceNow) < 5 {
+            await store.deliverPendingNotification(for: latest)
+        }
+        
         return .result(dialog: "\(resultMessage)")
     }
 }
