@@ -1259,24 +1259,28 @@ struct AddCategorySheet: View {
     }
 }
 
-// MARK: - TAB 2: Accounts Menu
+// MARK: - TAB 2: Accounts Menu (With Balance Mask / Unmask Toggle)
 struct AccountsView: View {
     @EnvironmentObject var store: BudgetStore
+    @AppStorage("isBalanceMasked") private var isBalanceMasked = false
     @State private var showTransfer = false
     @State private var showAddAccount = false
     
     var body: some View {
         NavigationStack {
             List {
+                // Centered Net Worth Header
                 Section {
                     VStack(spacing: 8) {
                         Text(store.t("Net Worth", "淨資產"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         
-                        Text("\(store.currency) \(store.netWorth, specifier: "%.2f")")
+                        Text(isBalanceMasked
+                             ? "\(store.currency) ••••••"
+                             : String(format: "%@ %.2f", store.currency, store.netWorth))
                             .font(.system(size: 34, weight: .bold, design: .rounded))
-                            .foregroundStyle(store.netWorth >= 0 ? Color.primary : Color.red)
+                            .foregroundStyle(isBalanceMasked ? Color.primary : (store.netWorth >= 0 ? Color.primary : Color.red))
                         
                         Button { showTransfer = true } label: {
                             Label(store.t("Transfer", "轉帳"), systemImage: "arrow.left.arrow.right.circle.fill")
@@ -1294,7 +1298,8 @@ struct AccountsView: View {
                 }
                 .listRowBackground(Color.clear)
                 
-                Section(store.t("My Accounts (Hold & Drag to Reorder)", "我的帳戶（長按拖曳排序）")) {
+                // Account List with Mask/Unmask Button in Header
+                Section {
                     ForEach(store.accounts) { acc in
                         NavigationLink {
                             AccountDetailView(accountId: acc.id)
@@ -1306,14 +1311,37 @@ struct AccountsView: View {
                                 Text(acc.name)
                                     .font(.body.weight(.medium))
                                 Spacer()
-                                Text("\(acc.currency) \(acc.balance, specifier: "%.2f")")
+                                Text(isBalanceMasked
+                                     ? "\(acc.currency) ••••"
+                                     : String(format: "%@ %.2f", acc.currency, acc.balance))
                                     .bold()
-                                    .foregroundStyle(acc.balance >= 0 ? Color.primary : Color.red)
+                                    .foregroundStyle(isBalanceMasked ? Color.secondary : (acc.balance >= 0 ? Color.primary : Color.red))
                             }
                         }
                     }
                     .onMove { source, destination in
                         store.moveAccounts(from: source, to: destination)
+                    }
+                } header: {
+                    HStack {
+                        Text(store.t("My Accounts", "我的帳戶"))
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                isBalanceMasked.toggle()
+                            }
+                        } label: {
+                            Label(
+                                isBalanceMasked
+                                    ? store.t("Show", "顯示餘額")
+                                    : store.t("Hide", "隱藏餘額"),
+                                systemImage: isBalanceMasked ? "eye.fill" : "eye.slash.fill"
+                            )
+                            .font(.caption.bold())
+                            .textCase(nil)
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1333,6 +1361,7 @@ struct AccountsView: View {
 }
 
 struct AccountDetailView: View {
+    @AppStorage("isBalanceMasked") private var isBalanceMasked = false
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
     let accountId: UUID
@@ -1358,9 +1387,11 @@ struct AccountDetailView: View {
                                 .font(.largeTitle)
                                 .foregroundStyle(Color.accentColor)
                             Text(acc.name).font(.headline)
-                            Text("\(acc.currency) \(acc.balance, specifier: "%.2f")")
+                            Text(isBalanceMasked
+                                 ? "\(acc.currency) ••••••"
+                                 : String(format: "%@ %.2f", acc.currency, acc.balance))
                                 .font(.system(size: 30, weight: .bold, design: .rounded))
-                                .foregroundStyle(acc.balance >= 0 ? Color.primary : Color.red)
+                                .foregroundStyle(isBalanceMasked ? Color.primary : (acc.balance >= 0 ? Color.primary : Color.red))
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)

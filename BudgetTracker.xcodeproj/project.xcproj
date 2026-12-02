@@ -121,6 +121,7 @@
         "INFOPLIST_FILE": "BudgetCalendarWidget/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "BudgetCalendarWidget",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "IPHONEOS_DEPLOYMENT_TARGET": "27.0",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/Frameworks",
