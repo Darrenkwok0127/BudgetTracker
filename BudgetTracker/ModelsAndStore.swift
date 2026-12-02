@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import UserNotifications
 import UniformTypeIdentifiers
+import WidgetKit
 
 // MARK: - Language & Theme Enums
 enum AppLanguage: String, CaseIterable, Codable {
@@ -270,9 +271,23 @@ class BudgetStore: ObservableObject {
     @Published var notifyOnAutoCapture: Bool = true
     @Published var customShortcutURL: String = ""
     
+    // Shared App Group ID (must match Signing & Capabilities -> App Groups)
+    static let appGroupID = "group.com.mybudgettracker.shared"
+    
     private let fileURL: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("BudgetTrackerData.json")
+        let localDocs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let localFile = localDocs.appendingPathComponent("BudgetTrackerData.json")
+        
+        if let sharedContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BudgetStore.appGroupID) {
+            let sharedFile = sharedContainer.appendingPathComponent("BudgetTrackerData.json")
+            // Migrate existing data into shared App Group on first run
+            if !FileManager.default.fileExists(atPath: sharedFile.path),
+               FileManager.default.fileExists(atPath: localFile.path) {
+                try? FileManager.default.copyItem(at: localFile, to: sharedFile)
+            }
+            return sharedFile
+        }
+        return localFile
     }()
     
     init() {
@@ -942,6 +957,7 @@ class BudgetStore: ObservableObject {
     func save() {
         if let encoded = createFullBackupData() {
             try? encoded.write(to: fileURL, options: .atomic)
+            WidgetCenter.shared.reloadAllTimelines()
         }
     }
     
