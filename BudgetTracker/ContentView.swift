@@ -2303,6 +2303,7 @@ struct PaymentCaptureSettingsView: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.openURL) private var openURL
     @State private var lastTestResult = ""
+    private let iCloudShortcutURL = "https://www.icloud.com/shortcuts/5833d3ea3e57489993e35af291097e83"
     private func triggerTestNotification(app: String, title: String, subtitle: String, body: String) {
         store.requestNotificationPermission()
         lastTestResult = store.capturePaymentNotification(
@@ -2333,16 +2334,12 @@ struct PaymentCaptureSettingsView: View {
             }
             Section(store.t("Apple Shortcuts", "Apple 捷徑")) {
                 Button {
-                    if let url = URL(string: store.customShortcutURL), !store.customShortcutURL.isEmpty {
+                    if let url = URL(string: iCloudShortcutURL) {
                         openURL(url)
-                    } else if let shortcutsApp = URL(string: "shortcuts://create-shortcut") {
-                        openURL(shortcutsApp)
                     }
                 } label: {
                     Label(
-                        store.customShortcutURL.isEmpty
-                            ? store.t("Create Shortcut in Apple Shortcuts", "開啟 Apple 捷徑建立自動記帳")
-                            : store.t("Get My Saved iCloud Shortcut", "取得我的 iCloud 捷徑"),
+                        store.t("Get My Saved iCloud Shortcut", "取得Apple 捷徑建立自動記帳"),
                         systemImage: "plus.app.fill"
                     )
                     .font(.headline)
@@ -2354,31 +2351,31 @@ struct PaymentCaptureSettingsView: View {
                     Spacer()
                 }
                 .listRowBackground(Color.clear)
-                
-                TextField(store.t("Optional: Paste your iCloud Shortcut link", "選填：貼上你的 iCloud 捷徑連結"), text: $store.customShortcutURL)
-                    .autocorrectionDisabled()
-                    .onChange(of: store.customShortcutURL) { _, _ in store.save() }
             }
             
-            Section(store.t("Shortcut Setup Guide", "捷徑設定指南")) {
+            Section(store.t("iOS 27 Auto-Record Setup Guide", "iOS 27 自動記帳設定指南")) {
                 Text(store.t(
                     """
-                    1. Tap "Create Shortcut in Apple Shortcuts" above.
-                    2. Add ONE action: search for your app → select "Log Payment Notification".
-                    3. Set "Notification Body / Text" → tap "Shortcut Input".
-                    4. Name it "Record to MyBudget" and tap Done.
-                    5. Long-press the shortcut → Edit → tap the "Notification" trigger (+) → select Wallet (Octopus), HSBC HK, PayMe.
-                    6. Turn ON "Automation", turn OFF "Notify When Run", and leave filters empty.
-                    7. Captured items appear in your Main Menu Pending Area!
+                    1. Tap "Get My Saved iCloud Shortcut" above, then tap "Get Shortcut" → "Add Shortcut" to install "Log Payment Notification".
+                    2. Open the Apple Shortcuts app → "All Shortcuts", long-press "Log Payment Notification", and tap "Edit".
+                    3. Under the "Notification" trigger, tap (+) and select your payment apps, for example:
+                       • Wallet (for Octopus & Apple Pay)
+                       • HSBC HK
+                       • PayMe
+                    4. Make sure "Automation" is ON, "Notify When Run" is OFF, and no text filters are added.
+                    5. The first time it runs, tap "Always Allow".
+                    6. Captured payments will appear in your Main Menu Pending Area and pop up a notification banner—long-press the banner to Confirm or Decline, or tap to edit!
                     """,
                     """
-                    1. 點擊上方「開啟 Apple 捷徑建立自動記帳」。
-                    2. 新增一個動作：搜尋你的 App → 選擇「Log Payment Notification」。
-                    3. 將「Notification Body / Text」設為「捷徑輸入」(Shortcut Input)。
-                    4. 命名為「記錄到我的帳本」並按完成。
-                    5. 長按該捷徑 → 編輯 → 在「通知」觸發點「＋」→ 選擇 錢包 (八達通)、HSBC HK、PayMe。
-                    6. 開啟「自動化」、關閉「執行時通知」、不要加入篩選條件。
-                    7. 擷取到的交易會自動出現在主頁「待確認交易」區！
+                    1. 點擊上方「取得Apple 捷徑建立自動記帳」，點「取得捷徑」→「加入捷徑」，即可加入「Log Payment Notification」。
+                    2. 開啟 Apple「捷徑」App →「所有捷徑」，長按「Log Payment Notification」並選擇「編輯」。
+                    3. 在「通知」觸發中點擊「＋」，選擇你想自動記帳的 App，例如：
+                       • 銀包 / 錢包 (Wallet)（支援八達通及 Apple Pay）
+                       • HSBC HK
+                       • PayMe
+                    4. 確認「自動化」已開啟、「執行時通知」已關閉，並且沒有加入篩選條件。
+                    5. 首次執行詢問分享資料權限時，選擇「永遠允許」。
+                    6. 擷取到的交易會自動加入主頁「待確認交易」區並彈出通知——長按通知即可直接確認或忽略，或點擊開啟編輯帳戶與分類！
                     """
                 ))
                 .font(.footnote)
