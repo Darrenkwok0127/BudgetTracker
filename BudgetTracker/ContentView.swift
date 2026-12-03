@@ -2303,7 +2303,22 @@ struct PaymentCaptureSettingsView: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.openURL) private var openURL
     @State private var lastTestResult = ""
-    
+    private func triggerTestNotification(app: String, title: String, subtitle: String, body: String) {
+        store.requestNotificationPermission()
+        lastTestResult = store.capturePaymentNotification(
+            appName: app,
+            title: title,
+            subtitle: subtitle,
+            body: body,
+            forcePending: true,
+            sendSyncNotification: false
+        )
+        if let latest = store.pendingTransactions.first {
+            Task {
+                await store.deliverPendingNotification(for: latest)
+            }
+        }
+    }
     var body: some View {
         Form {
             Section(store.t("Capture Settings", "擷取設定")) {
@@ -2316,7 +2331,6 @@ struct PaymentCaptureSettingsView: View {
                         store.save()
                     }
             }
-            
             Section(store.t("Apple Shortcuts", "Apple 捷徑")) {
                 Button {
                     if let url = URL(string: store.customShortcutURL), !store.customShortcutURL.isEmpty {
@@ -2353,7 +2367,7 @@ struct PaymentCaptureSettingsView: View {
                     2. Add ONE action: search for your app → select "Log Payment Notification".
                     3. Set "Notification Body / Text" → tap "Shortcut Input".
                     4. Name it "Record to MyBudget" and tap Done.
-                    5. Long-press the shortcut → Edit → tap the "Notification" trigger (+) → select Wallet (Octopus), AlipayHK, HSBC HK, PayMe.
+                    5. Long-press the shortcut → Edit → tap the "Notification" trigger (+) → select Wallet (Octopus), HSBC HK, PayMe.
                     6. Turn ON "Automation", turn OFF "Notify When Run", and leave filters empty.
                     7. Captured items appear in your Main Menu Pending Area!
                     """,
@@ -2362,7 +2376,7 @@ struct PaymentCaptureSettingsView: View {
                     2. 新增一個動作：搜尋你的 App → 選擇「Log Payment Notification」。
                     3. 將「Notification Body / Text」設為「捷徑輸入」(Shortcut Input)。
                     4. 命名為「記錄到我的帳本」並按完成。
-                    5. 長按該捷徑 → 編輯 → 在「通知」觸發點「＋」→ 選擇 錢包 (八達通)、AlipayHK、HSBC HK、PayMe。
+                    5. 長按該捷徑 → 編輯 → 在「通知」觸發點「＋」→ 選擇 錢包 (八達通)、HSBC HK、PayMe。
                     6. 開啟「自動化」、關閉「執行時通知」、不要加入篩選條件。
                     7. 擷取到的交易會自動出現在主頁「待確認交易」區！
                     """
@@ -2371,38 +2385,18 @@ struct PaymentCaptureSettingsView: View {
                 .foregroundStyle(.secondary)
             }
             
-            Section(store.t("Test HK Auto-Capture", "測試香港付款通知辨識")) {
-                Button("🚌 Test Octopus Bus (-$3.4)") {
-                    lastTestResult = store.capturePaymentNotification(
-                        appName: "Wallet",
-                        title: "Octopus",
-                        body: "KMB Bus fare deducted HK$3.40",
-                        forcePending: true
-                    )
+            Section(store.t("Test Auto-Capture", "測試付款通知")) {
+                Button("Test Octopus Bus (-$4.3)") {
+                    triggerTestNotification(app: "銀包", title: "八達通", subtitle: "巴士：HK$4.3", body: "你的新餘額為HK$53.30。")
                 }
-                Button("📱 Test AlipayHK (-$48.5)") {
-                    lastTestResult = store.capturePaymentNotification(
-                        appName: "AlipayHK",
-                        title: "AlipayHK",
-                        body: "You paid HK$48.50 at TamJai SamGor",
-                        forcePending: true
-                    )
+                Button("Test HSBC Apple Pay (-$94.3)") {
+                    triggerTestNotification(app: "銀包", title: "HSBC", subtitle: "Keeta", body: "HK$94.3")
                 }
-                Button("💸 Test PayMe Received (+$200)") {
-                    lastTestResult = store.capturePaymentNotification(
-                        appName: "PayMe",
-                        title: "PayMe",
-                        body: "Alex paid you HK$200.00",
-                        forcePending: true
-                    )
+                Button("Test PayMe Received (+$200)") {
+                    triggerTestNotification(app: "PayMe", title: "PayMe", subtitle: "", body: "A向您轉賬港幣200.00元，轉賬訊息為Dinner。")
                 }
-                Button("🔄 Test Octopus Auto-Add Value (⇄$250)") {
-                    lastTestResult = store.capturePaymentNotification(
-                        appName: "Wallet",
-                        title: "Octopus",
-                        body: "Octopus Auto-Add Value HK$250.00",
-                        forcePending: true
-                    )
+                Button("Test HSBC DDA Expense (-$25)") {
+                    triggerTestNotification(app: "HSBC HK", title: "您已完成一筆轉賬", subtitle: "", body: "您已於2026-12-03透過直接付款授權指示從您的戶口轉賬HKD$25.00")
                 }
                 
                 if !lastTestResult.isEmpty {

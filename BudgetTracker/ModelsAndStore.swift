@@ -673,13 +673,11 @@ class BudgetStore: ObservableObject {
             pendingTransactions.insert(record, at: 0)
             save()
             if sendSyncNotification && notifyOnAutoCapture {
-                sendCaptureNotification(
-                    title: t("Pending Transaction — Confirm or Decline", "待確認交易 — 請開啟 App 確認"),
-                    body: summary
-                )
+                sendPendingNotificationSync(for: record)
             }
             return t("Added to Pending Area: ", "已加入主頁待確認區：") + summary
-        } else {
+        }
+        else {
             transactions.insert(record, at: 0)
             applyBalanceImpact(for: record, reverse: false)
             save()
@@ -708,9 +706,9 @@ class BudgetStore: ObservableObject {
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
-    // Builds and reliably delivers a rich notification for a pending transaction
-    func deliverPendingNotification(for record: TransactionRecord) async {
-        guard notifyOnAutoCapture else { return }
+    // Shared builder for rich pending notifications (with Confirm & Decline actions)
+    private func makePendingNotificationRequest(for record: TransactionRecord) -> UNNotificationRequest {
+        NotificationManager.shared.registerCategories()
         
         let sign = (record.type == .income) ? "+" : (record.type == .transfer ? "⇄" : "-")
         let cur = accountCurrency(for: record.accountId)
@@ -741,12 +739,23 @@ class BudgetStore: ObservableObject {
         content.categoryIdentifier = NotificationManager.pendingCategoryID
         content.userInfo = ["pendingRecordId": record.id.uuidString]
         
-        let request = UNNotificationRequest(
+        return UNNotificationRequest(
             identifier: "pending-\(record.id.uuidString)",
             content: content,
             trigger: nil
         )
+    }
+    
+    func deliverPendingNotification(for record: TransactionRecord) async {
+        guard notifyOnAutoCapture else { return }
+        let request = makePendingNotificationRequest(for: record)
         try? await UNUserNotificationCenter.current().add(request)
+    }
+    
+    func sendPendingNotificationSync(for record: TransactionRecord) {
+        guard notifyOnAutoCapture else { return }
+        let request = makePendingNotificationRequest(for: record)
+        UNUserNotificationCenter.current().add(request)
     }
     
     // MARK: - 3. Amount Parser (Supports HKD$, HK$, AUD$, A$, 港幣, 澳元)
@@ -1103,7 +1112,7 @@ class BudgetStore: ObservableObject {
         language == .english ? en : zh
     }
 }
-// MARK: - Notification Manager (Foreground Banners + Confirm/Decline Actions)
+// MARK: - Notification Manager (Works in Foreground, Background & Terminated States)
 class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationManager()
     
@@ -1114,7 +1123,11 @@ class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func setup() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        
+        registerCategories()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+    
+    func registerCategories() {
         let confirmAction = UNNotificationAction(
             identifier: Self.confirmActionID,
             title: "Confirm (確認入帳)",
@@ -1131,13 +1144,10 @@ class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([category])
-        
-        // Automatically ask for notification permission on launch
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        UNUserNotificationCenter.current().setNotificationCategories([category])
     }
     
-    // Allow notification banner to pop up even when the app is open
+    // Show banner even while the app is open (great for testing!)
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
@@ -1146,28 +1156,32 @@ class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         completionHandler([.banner, .sound, .list])
     }
     
-    // Handle Confirm / Decline tapped directly from the notification banner
+    // Handle Confirm / Decline button taps and wait until saved before calling completionHandler()
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
-        if let idString = userInfo["pendingRecordId"] as? String,
-           let recordId = UUID(uuidString: idString) {
-            DispatchQueue.main.async {
-                let store = BudgetStore.shared
-                store.load()
-                if let pending = store.pendingTransactions.first(where: { $0.id == recordId }) {
-                    if response.actionIdentifier == Self.confirmActionID {
-                        store.confirmPendingTransaction(pending)
-                    } else if response.actionIdentifier == Self.declineActionID {
-                        store.dismissPendingTransaction(pending)
-                    }
+        guard let idString = userInfo["pendingRecordId"] as? String,
+              let recordId = UUID(uuidString: idString) else {
+            completionHandler()
+            return
+        }
+        
+        DispatchQueue.main.async {
+            let store = BudgetStore.shared
+            store.load()
+            if let pending = store.pendingTransactions.first(where: { $0.id == recordId }) {
+                if response.actionIdentifier == Self.confirmActionID {
+                    store.confirmPendingTransaction(pending)
+                } else if response.actionIdentifier == Self.declineActionID {
+                    store.dismissPendingTransaction(pending)
                 }
             }
+            // MUST be called AFTER confirm/dismiss finishes saving!
+            completionHandler()
         }
-        completionHandler()
     }
 }
 
