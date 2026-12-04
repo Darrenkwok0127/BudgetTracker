@@ -308,12 +308,16 @@ struct ReviewPendingTransactionSheet: View {
     
     init(pending: TransactionRecord) {
         self.pending = pending
+        let store = BudgetStore.shared
+        let matchedCat = store.categories.first(where: {
+            $0.type == pending.type && ($0.nameEN == pending.categoryName || $0.nameZH == pending.categoryName)
+        })
         _type = State(initialValue: pending.type)
-        _amountText = State(initialValue: BudgetStore.shared.formatExactDecimal(pending.amount))
+        _amountText = State(initialValue: store.formatExactDecimal(pending.amount))
         _accountId = State(initialValue: pending.accountId)
-        _toAccountId = State(initialValue: pending.toAccountId ?? BudgetStore.shared.accounts.first(where: { $0.id != pending.accountId })?.id)
-        _selectedCategoryName = State(initialValue: pending.categoryName)
-        _selectedCategoryIcon = State(initialValue: pending.categoryIcon)
+        _toAccountId = State(initialValue: pending.toAccountId ?? store.accounts.first(where: { $0.id != pending.accountId })?.id)
+        _selectedCategoryName = State(initialValue: matchedCat?.localizedName(store.language) ?? pending.categoryName)
+        _selectedCategoryIcon = State(initialValue: matchedCat?.icon ?? pending.categoryIcon)
         _selectedSubcategory = State(initialValue: pending.subcategoryName ?? "")
         _date = State(initialValue: pending.date)
         _note = State(initialValue: pending.note)
@@ -1965,13 +1969,17 @@ struct EditTransactionSheet: View {
     
     init(record: TransactionRecord) {
         self.originalRecord = record
+        let store = BudgetStore.shared
+        let matchedCat = store.categories.first(where: {
+            $0.type == record.type && ($0.nameEN == record.categoryName || $0.nameZH == record.categoryName)
+        })
         _type = State(initialValue: record.type)
-        _amountText = State(initialValue: BudgetStore.shared.formatExactDecimal(record.amount))
-        _selectedCategoryName = State(initialValue: record.categoryName)
-        _selectedCategoryIcon = State(initialValue: record.categoryIcon)
+        _amountText = State(initialValue: store.formatExactDecimal(record.amount))
+        _selectedCategoryName = State(initialValue: matchedCat?.localizedName(store.language) ?? record.categoryName)
+        _selectedCategoryIcon = State(initialValue: matchedCat?.icon ?? record.categoryIcon)
         _selectedSubcategory = State(initialValue: record.subcategoryName ?? "")
         _accountId = State(initialValue: record.accountId)
-        _toAccountId = State(initialValue: record.toAccountId ?? BudgetStore.shared.accounts.first(where: { $0.id != record.accountId })?.id)
+        _toAccountId = State(initialValue: record.toAccountId ?? store.accounts.first(where: { $0.id != record.accountId })?.id)
         _date = State(initialValue: record.date)
         _note = State(initialValue: record.note)
     }

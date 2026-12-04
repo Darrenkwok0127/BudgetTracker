@@ -258,6 +258,9 @@ struct RecurringPaymentRow: View {
             }
             return store.t("Paused", "已暫停")
         }
+        if cal.startOfDay(for: rule.nextDueDate) < cal.startOfDay(for: Date()) {
+            return store.t("Overdue: ", "已逾期：") + rule.nextDueDate.formatted(date: .abbreviated, time: .omitted)
+        }
         if cal.isDateInToday(rule.nextDueDate) {
             return store.t("Due today", "今日到期")
         }
@@ -265,6 +268,16 @@ struct RecurringPaymentRow: View {
             return store.t("Due tomorrow", "明日到期")
         }
         return store.t("Next: ", "下次：") + rule.nextDueDate.formatted(date: .abbreviated, time: .omitted)
+    }
+    
+    private var nextDueColor: Color {
+        guard rule.isActive else { return .secondary }
+        let cal = Calendar.current
+        let dueStart = cal.startOfDay(for: rule.nextDueDate)
+        let todayStart = cal.startOfDay(for: Date())
+        if dueStart < todayStart { return .red }
+        if dueStart == todayStart { return .orange }
+        return .secondary
     }
     
     var body: some View {
@@ -310,11 +323,7 @@ struct RecurringPaymentRow: View {
                     }
                     Text("•")
                     Text(nextDueText)
-                        .foregroundStyle(
-                            (rule.isActive && Calendar.current.isDateInToday(rule.nextDueDate))
-                            ? Color.orange
-                            : Color.secondary
-                        )
+                        .foregroundStyle(nextDueColor)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -369,11 +378,14 @@ struct AddEditRecurringPaymentSheet: View {
         let secondAccountId = store.accounts.dropFirst().first?.id
         
         if let rule = editingRule {
+            let matchedCat = store.categories.first(where: {
+                $0.type == rule.type && ($0.nameEN == rule.categoryName || $0.nameZH == rule.categoryName)
+            })
             _title = State(initialValue: rule.title)
             _type = State(initialValue: rule.type)
             _amountText = State(initialValue: store.formatExactDecimal(rule.amount))
-            _selectedCategoryName = State(initialValue: rule.categoryName)
-            _selectedCategoryIcon = State(initialValue: rule.categoryIcon)
+            _selectedCategoryName = State(initialValue: matchedCat?.localizedName(store.language) ?? rule.categoryName)
+            _selectedCategoryIcon = State(initialValue: matchedCat?.icon ?? rule.categoryIcon)
             _selectedSubcategory = State(initialValue: rule.subcategoryName ?? "")
             _accountId = State(initialValue: store.accounts.contains(where: { $0.id == rule.accountId }) ? rule.accountId : firstAccountId)
             _toAccountId = State(initialValue: rule.toAccountId ?? secondAccountId)
@@ -386,11 +398,14 @@ struct AddEditRecurringPaymentSheet: View {
             _note = State(initialValue: rule.note)
         } else if let tx = seedTransaction {
             let nextCycle = RecurringFrequency.monthly.nextDate(from: tx.date, occurrenceIndex: 1)
+            let matchedCat = store.categories.first(where: {
+                $0.type == tx.type && ($0.nameEN == tx.categoryName || $0.nameZH == tx.categoryName)
+            })
             _title = State(initialValue: tx.note.isEmpty ? tx.categoryName : tx.note)
             _type = State(initialValue: tx.type)
             _amountText = State(initialValue: store.formatExactDecimal(tx.amount))
-            _selectedCategoryName = State(initialValue: tx.categoryName)
-            _selectedCategoryIcon = State(initialValue: tx.categoryIcon)
+            _selectedCategoryName = State(initialValue: matchedCat?.localizedName(store.language) ?? tx.categoryName)
+            _selectedCategoryIcon = State(initialValue: matchedCat?.icon ?? tx.categoryIcon)
             _selectedSubcategory = State(initialValue: tx.subcategoryName ?? "")
             _accountId = State(initialValue: store.accounts.contains(where: { $0.id == tx.accountId }) ? tx.accountId : firstAccountId)
             _toAccountId = State(initialValue: tx.toAccountId ?? store.accounts.first(where: { $0.id != tx.accountId })?.id)
@@ -543,6 +558,11 @@ struct AddEditRecurringPaymentSheet: View {
                         selection: $scheduleDate,
                         displayedComponents: [.date]
                     )
+                    .onChange(of: scheduleDate) { _, newDate in
+                        if endDate < newDate {
+                            endDate = newDate
+                        }
+                    }
                     
                     Toggle(store.t("Set End Date", "設定結束日期"), isOn: $hasEndDate)
                     

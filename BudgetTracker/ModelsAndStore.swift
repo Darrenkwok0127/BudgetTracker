@@ -532,7 +532,7 @@ class BudgetStore: ObservableObject {
         
         let record = TransactionRecord(
             type: type,
-            amount: amount,
+            amount: cleanDecimal(amount),
             date: date,
             categoryName: categoryName,
             subcategoryName: cleanSub,
@@ -682,8 +682,9 @@ class BudgetStore: ObservableObject {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: now)
         var didChange = false
-        var postedCount = 0
-        var lastPostedSummary = ""
+        var autoPostedCount = 0
+        var pendingPostedCount = 0
+        var lastAutoSummary = ""
         
         for idx in recurringPayments.indices {
             var rule = recurringPayments[idx]
@@ -708,9 +709,13 @@ class BudgetStore: ObservableObject {
                 }
                 
                 let txDate = cal.isDate(rule.nextDueDate, inSameDayAs: now) ? now : rule.nextDueDate
-                let summary = postRecurringOccurrence(for: rule, date: txDate, notify: !rule.autoPost && postedCount < 3)
-                lastPostedSummary = summary
-                postedCount += 1
+                let summary = postRecurringOccurrence(for: rule, date: txDate, notify: !rule.autoPost && pendingPostedCount < 3)
+                if rule.autoPost {
+                    lastAutoSummary = summary
+                    autoPostedCount += 1
+                } else {
+                    pendingPostedCount += 1
+                }
                 
                 rule.lastProcessedDate = txDate
                 rule.occurrenceIndex += 1
@@ -734,16 +739,16 @@ class BudgetStore: ObservableObject {
         if didChange {
             transactions.sort { $0.date > $1.date }
             save()
-            if postedCount > 0 && notifyOnAutoCapture {
-                if postedCount == 1 && !lastPostedSummary.isEmpty {
+            if autoPostedCount > 0 && notifyOnAutoCapture {
+                if autoPostedCount == 1 && !lastAutoSummary.isEmpty {
                     sendCaptureNotification(
                         title: t("Recurring Payment Processed", "已處理定期收支"),
-                        body: lastPostedSummary
+                        body: lastAutoSummary
                     )
                 } else {
                     sendCaptureNotification(
                         title: t("Recurring Payments Processed", "已處理定期收支"),
-                        body: t("Processed \(postedCount) scheduled recurring entries.", "已處理 \(postedCount) 筆到期定期收支。")
+                        body: t("Processed \(autoPostedCount) scheduled recurring entries.", "已處理 \(autoPostedCount) 筆到期定期收支。")
                     )
                 }
             }
@@ -804,7 +809,9 @@ class BudgetStore: ObservableObject {
                 inc += monthly
             }
         }
-        return (cleanDecimal(exp), cleanDecimal(inc))
+        let roundedExp = (exp * 100).rounded() / 100
+        let roundedInc = (inc * 100).rounded() / 100
+        return (cleanDecimal(roundedExp), cleanDecimal(roundedInc))
     }
 
     private func applyBalanceImpact(for record: TransactionRecord, reverse: Bool) {
