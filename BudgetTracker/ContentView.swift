@@ -536,11 +536,13 @@ struct AddTransactionSheet: View {
     @State private var note = ""
     @State private var date = Date()
     @State private var isContinuousInput = false
+    @State private var repeatFrequency: RecurringFrequency? = nil
     @State private var savedToast = false
     
     @State private var showNoteAlert = false
     @State private var showAccountPicker = false
     @State private var showDatePicker = false
+    @State private var showRepeatDialog = false
     @State private var showSubcategorySettings = false
     
     private let accentBlue = Color(red: 0, green: 0.47, blue: 0.83)
@@ -602,6 +604,16 @@ struct AddTransactionSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 
+                if let freq = repeatFrequency {
+                    Label(freq.localizedTitle(store.language), systemImage: "repeat")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(accentBlue.opacity(0.15))
+                        .foregroundStyle(accentBlue)
+                        .clipShape(Capsule())
+                }
+                
                 if savedToast {
                     Text(store.t("✓ Saved! Ready for next record", "✓ 已儲存！請繼續輸入下一筆"))
                         .font(.caption.bold())
@@ -650,6 +662,12 @@ struct AddTransactionSheet: View {
                         : date.formatted(.dateTime.month(.abbreviated).day()),
                     isActive: !Calendar.current.isDateInToday(date)
                 ) { showDatePicker = true }
+                
+                ToolbarActionButton(
+                    icon: "repeat",
+                    label: repeatFrequency?.localizedTitle(store.language) ?? store.t("Once", "單次"),
+                    isActive: repeatFrequency != nil
+                ) { showRepeatDialog = true }
                 
                 ToolbarActionButton(
                     icon: "infinity.circle",
@@ -776,6 +794,21 @@ struct AddTransactionSheet: View {
                 SubcategorySettingsSheet(category: cat)
             }
         }
+        .confirmationDialog(
+            store.t("Repeat Schedule", "重複週期"),
+            isPresented: $showRepeatDialog,
+            titleVisibility: .visible
+        ) {
+            Button(store.t("Once (No Repeat)", "單次（不重複）")) {
+                repeatFrequency = nil
+            }
+            ForEach(RecurringFrequency.allCases, id: \.self) { freq in
+                Button(freq.localizedTitle(store.language)) {
+                    repeatFrequency = freq
+                }
+            }
+            Button(store.t("Cancel", "取消"), role: .cancel) {}
+        }
     }
     
     @ViewBuilder
@@ -890,21 +923,50 @@ struct AddTransactionSheet: View {
               let accId = selectedAccountId,
               evaluatedAmount > 0 else { return }
         
+        let ruleId = repeatFrequency != nil ? UUID() : nil
+        let catName = cat.localizedName(store.language)
+        
         store.addTransaction(
             type: cat.type,
             amount: evaluatedAmount,
-            categoryName: cat.localizedName(store.language),
+            categoryName: catName,
             subcategoryName: selectedSubcategory,
             categoryIcon: cat.icon,
             accountId: accId,
             note: note,
             date: date,
-            categoryId: cat.id
+            categoryId: cat.id,
+            recurringPaymentId: ruleId
         )
+        
+        if let freq = repeatFrequency, let ruleId = ruleId {
+            let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rule = RecurringPayment(
+                id: ruleId,
+                title: trimmedNote.isEmpty ? catName : trimmedNote,
+                type: cat.type,
+                amount: evaluatedAmount,
+                categoryName: catName,
+                subcategoryName: selectedSubcategory,
+                categoryIcon: cat.icon,
+                accountId: accId,
+                ledgerId: store.activeLedgerId,
+                note: note,
+                frequency: freq,
+                startDate: date,
+                nextDueDate: freq.nextDate(from: date, occurrenceIndex: 1),
+                occurrenceIndex: 1,
+                isActive: true,
+                autoPost: true,
+                lastProcessedDate: date
+            )
+            store.addRecurringPayment(rule)
+        }
         
         if isContinuousInput {
             expression = "0"
             note = ""
+            repeatFrequency = nil
             withAnimation { savedToast = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 withAnimation { savedToast = false }
@@ -1429,6 +1491,9 @@ struct AccountDetailView: View {
                                             }
                                             HStack(spacing: 6) {
                                                 Text(tx.date.formatted(date: .abbreviated, time: .shortened))
+                                                if tx.recurringPaymentId != nil {
+                                                    Image(systemName: "repeat")
+                                                }
                                                 if !tx.note.isEmpty { Text("• \(tx.note)") }
                                             }
                                             .font(.caption)
@@ -1670,6 +1735,7 @@ struct TransactionsView: View {
     @State private var selectedDate: Date? = nil
     @State private var editingTransaction: TransactionRecord? = nil
     @State private var showCharts = false
+    @State private var showRecurringSheet = false
     private let calendar = Calendar.current
     
     var monthTransactions: [TransactionRecord] {
@@ -1781,6 +1847,9 @@ struct TransactionsView: View {
                                                 HStack(spacing: 6) {
                                                     Text(store.accountName(for: tx.accountId))
                                                     Text("• \(tx.date.formatted(date: .omitted, time: .shortened))")
+                                                    if tx.recurringPaymentId != nil {
+                                                        Image(systemName: "repeat")
+                                                    }
                                                     if !tx.note.isEmpty { Text("• \(tx.note)") }
                                                 }
                                                 .font(.caption)
@@ -1830,8 +1899,13 @@ struct TransactionsView: View {
                     LedgerBanner()
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showCharts = true } label: {
-                        Image(systemName: "chart.pie.fill")
+                    HStack(spacing: 14) {
+                        Button { showRecurringSheet = true } label: {
+                            Image(systemName: "repeat.circle.fill")
+                        }
+                        Button { showCharts = true } label: {
+                            Image(systemName: "chart.pie.fill")
+                        }
                     }
                 }
             }
@@ -1840,6 +1914,11 @@ struct TransactionsView: View {
             }
             .sheet(isPresented: $showCharts) {
                 SpendingChartView(initialMonth: currentMonth)
+            }
+            .sheet(isPresented: $showRecurringSheet) {
+                NavigationStack {
+                    RecurringPaymentsView(showDoneButton: true)
+                }
             }
         }
     }
@@ -1882,6 +1961,7 @@ struct EditTransactionSheet: View {
     @State private var date: Date
     @State private var note: String
     @State private var showDeleteConfirm = false
+    @State private var showMakeRecurring = false
     
     init(record: TransactionRecord) {
         self.originalRecord = record
@@ -1999,10 +2079,27 @@ struct EditTransactionSheet: View {
                 }
                 
                 Section {
+                    if originalRecord.recurringPaymentId != nil {
+                        Label(store.t("Created by a recurring payment", "由定期收支自動建立"), systemImage: "repeat.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button {
+                            showMakeRecurring = true
+                        } label: {
+                            Label(store.t("Make Recurring", "設為定期收支"), systemImage: "repeat.circle")
+                        }
+                    }
+                }
+                
+                Section {
                     Button(role: .destructive) { showDeleteConfirm = true } label: {
                         Label(store.t("Delete Record", "刪除此紀錄"), systemImage: "trash")
                     }
                 }
+            }
+            .sheet(isPresented: $showMakeRecurring) {
+                AddEditRecurringPaymentSheet(seedTransaction: originalRecord)
             }
             .navigationTitle(store.t("Edit Record", "編輯紀錄"))
             .iOSInlineTitle()
@@ -2208,6 +2305,27 @@ struct SettingsView: View {
                             Text("\(store.t("Spent this month:", "本月已支出：")) \(store.currency) \(store.formatExactDecimal(currentMonthExpense)) / \(store.formatExactDecimal(store.monthlyBudget))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                
+                Section(store.t("Recurring Payments", "定期收支")) {
+                    NavigationLink {
+                        RecurringPaymentsView()
+                    } label: {
+                        HStack {
+                            Label(store.t("Manage Recurring Payments", "管理定期收支"), systemImage: "repeat.circle.fill")
+                            Spacer()
+                            let activeCount = store.activeLedgerRecurringPayments.filter { $0.isActive }.count
+                            if activeCount > 0 {
+                                Text("\(activeCount)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.15))
+                                    .foregroundStyle(Color.accentColor)
+                                    .clipShape(Capsule())
+                            }
                         }
                     }
                 }

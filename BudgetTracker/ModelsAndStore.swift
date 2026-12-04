@@ -166,6 +166,7 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
     var toAccountId: UUID?
     var ledgerId: UUID?
     var note: String
+    var recurringPaymentId: UUID?
     
     init(
         id: UUID = UUID(),
@@ -178,7 +179,8 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
         accountId: UUID,
         toAccountId: UUID? = nil,
         ledgerId: UUID? = nil,
-        note: String
+        note: String,
+        recurringPaymentId: UUID? = nil
     ) {
         self.id = id
         self.type = type
@@ -191,10 +193,11 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
         self.toAccountId = toAccountId
         self.ledgerId = ledgerId
         self.note = note
+        self.recurringPaymentId = recurringPaymentId
     }
     
     enum CodingKeys: String, CodingKey {
-        case id, type, amount, date, categoryName, subcategoryName, categoryIcon, accountId, toAccountId, ledgerId, note
+        case id, type, amount, date, categoryName, subcategoryName, categoryIcon, accountId, toAccountId, ledgerId, note, recurringPaymentId
     }
     
     init(from decoder: Decoder) throws {
@@ -210,6 +213,151 @@ struct TransactionRecord: Identifiable, Codable, Hashable {
         toAccountId = try c.decodeIfPresent(UUID.self, forKey: .toAccountId)
         ledgerId = try c.decodeIfPresent(UUID.self, forKey: .ledgerId)
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        recurringPaymentId = try c.decodeIfPresent(UUID.self, forKey: .recurringPaymentId)
+    }
+}
+
+// MARK: - Recurring Payment Models
+enum RecurringFrequency: String, Codable, CaseIterable, Hashable {
+    case daily
+    case weekly
+    case biweekly
+    case monthly
+    case quarterly
+    case yearly
+    
+    func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .daily: return lang == .english ? "Daily" : "每日"
+        case .weekly: return lang == .english ? "Weekly" : "每週"
+        case .biweekly: return lang == .english ? "Every 2 Weeks" : "每兩週"
+        case .monthly: return lang == .english ? "Monthly" : "每月"
+        case .quarterly: return lang == .english ? "Quarterly" : "每季"
+        case .yearly: return lang == .english ? "Yearly" : "每年"
+        }
+    }
+    
+    func nextDate(from startDate: Date, occurrenceIndex: Int, calendar: Calendar = .current) -> Date {
+        guard occurrenceIndex > 0 else { return startDate }
+        switch self {
+        case .daily:
+            return calendar.date(byAdding: .day, value: occurrenceIndex, to: startDate) ?? startDate
+        case .weekly:
+            return calendar.date(byAdding: .weekOfYear, value: occurrenceIndex, to: startDate) ?? startDate
+        case .biweekly:
+            return calendar.date(byAdding: .weekOfYear, value: occurrenceIndex * 2, to: startDate) ?? startDate
+        case .monthly:
+            return calendar.date(byAdding: .month, value: occurrenceIndex, to: startDate) ?? startDate
+        case .quarterly:
+            return calendar.date(byAdding: .month, value: occurrenceIndex * 3, to: startDate) ?? startDate
+        case .yearly:
+            return calendar.date(byAdding: .year, value: occurrenceIndex, to: startDate) ?? startDate
+        }
+    }
+    
+    var monthlyEquivalentFactor: Double {
+        switch self {
+        case .daily: return 30.0
+        case .weekly: return 52.0 / 12.0
+        case .biweekly: return 26.0 / 12.0
+        case .monthly: return 1.0
+        case .quarterly: return 1.0 / 3.0
+        case .yearly: return 1.0 / 12.0
+        }
+    }
+}
+
+struct RecurringPayment: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var title: String
+    var type: TransactionType
+    var amount: Double
+    var categoryName: String
+    var subcategoryName: String?
+    var categoryIcon: String
+    var accountId: UUID
+    var toAccountId: UUID?
+    var ledgerId: UUID?
+    var note: String
+    var frequency: RecurringFrequency
+    var startDate: Date
+    var nextDueDate: Date
+    var endDate: Date?
+    var occurrenceIndex: Int
+    var isActive: Bool
+    var autoPost: Bool
+    var lastProcessedDate: Date?
+    
+    init(
+        id: UUID = UUID(),
+        title: String,
+        type: TransactionType,
+        amount: Double,
+        categoryName: String,
+        subcategoryName: String? = nil,
+        categoryIcon: String,
+        accountId: UUID,
+        toAccountId: UUID? = nil,
+        ledgerId: UUID? = nil,
+        note: String = "",
+        frequency: RecurringFrequency = .monthly,
+        startDate: Date = Date(),
+        nextDueDate: Date? = nil,
+        endDate: Date? = nil,
+        occurrenceIndex: Int = 0,
+        isActive: Bool = true,
+        autoPost: Bool = true,
+        lastProcessedDate: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.type = type
+        self.amount = amount
+        self.categoryName = categoryName
+        self.subcategoryName = subcategoryName
+        self.categoryIcon = categoryIcon
+        self.accountId = accountId
+        self.toAccountId = toAccountId
+        self.ledgerId = ledgerId
+        self.note = note
+        self.frequency = frequency
+        self.startDate = startDate
+        self.nextDueDate = nextDueDate ?? frequency.nextDate(from: startDate, occurrenceIndex: occurrenceIndex)
+        self.endDate = endDate
+        self.occurrenceIndex = occurrenceIndex
+        self.isActive = isActive
+        self.autoPost = autoPost
+        self.lastProcessedDate = lastProcessedDate
+    }
+    
+    enum CodingKeys: String, CodingKey {
+        case id, title, type, amount, categoryName, subcategoryName, categoryIcon
+        case accountId, toAccountId, ledgerId, note, frequency
+        case startDate, nextDueDate, endDate, occurrenceIndex
+        case isActive, autoPost, lastProcessedDate
+    }
+    
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        type = try c.decode(TransactionType.self, forKey: .type)
+        amount = try c.decode(Double.self, forKey: .amount)
+        categoryName = try c.decode(String.self, forKey: .categoryName)
+        subcategoryName = try c.decodeIfPresent(String.self, forKey: .subcategoryName)
+        categoryIcon = try c.decode(String.self, forKey: .categoryIcon)
+        accountId = try c.decode(UUID.self, forKey: .accountId)
+        toAccountId = try c.decodeIfPresent(UUID.self, forKey: .toAccountId)
+        ledgerId = try c.decodeIfPresent(UUID.self, forKey: .ledgerId)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        frequency = try c.decodeIfPresent(RecurringFrequency.self, forKey: .frequency) ?? .monthly
+        startDate = try c.decodeIfPresent(Date.self, forKey: .startDate) ?? Date()
+        occurrenceIndex = try c.decodeIfPresent(Int.self, forKey: .occurrenceIndex) ?? 0
+        nextDueDate = try c.decodeIfPresent(Date.self, forKey: .nextDueDate) ?? frequency.nextDate(from: startDate, occurrenceIndex: occurrenceIndex)
+        endDate = try c.decodeIfPresent(Date.self, forKey: .endDate)
+        isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? true
+        autoPost = try c.decodeIfPresent(Bool.self, forKey: .autoPost) ?? true
+        lastProcessedDate = try c.decodeIfPresent(Date.self, forKey: .lastProcessedDate)
     }
 }
 
@@ -219,6 +367,7 @@ struct SavedAppData: Codable {
     var accounts: [AccountItem]
     var transactions: [TransactionRecord]
     var pendingTransactions: [TransactionRecord]?
+    var recurringPayments: [RecurringPayment]?
     var ledgers: [LedgerItem]?
     var activeLedgerId: UUID?
     var language: AppLanguage
@@ -258,6 +407,7 @@ class BudgetStore: ObservableObject {
     @Published var accounts: [AccountItem] = []
     @Published var transactions: [TransactionRecord] = []
     @Published var pendingTransactions: [TransactionRecord] = []
+    @Published var recurringPayments: [RecurringPayment] = []
     @Published var ledgers: [LedgerItem] = []
     @Published var activeLedgerId: UUID = UUID()
     @Published var language: AppLanguage = .english
@@ -324,6 +474,18 @@ class BudgetStore: ObservableObject {
         }
     }
     
+    var activeLedgerRecurringPayments: [RecurringPayment] {
+        let defaultId = ledgers.first?.id
+        return recurringPayments
+            .filter { ($0.ledgerId ?? defaultId) == activeLedgerId }
+            .sorted { lhs, rhs in
+                if lhs.isActive != rhs.isActive {
+                    return lhs.isActive && !rhs.isActive
+                }
+                return lhs.nextDueDate < rhs.nextDueDate
+            }
+    }
+    
     // MARK: - Ledgers
     func switchLedger(direction: Int) {
         guard ledgers.count > 1,
@@ -362,7 +524,8 @@ class BudgetStore: ObservableObject {
         toAccountId: UUID? = nil,
         note: String = "",
         date: Date = Date(),
-        categoryId: UUID? = nil
+        categoryId: UUID? = nil,
+        recurringPaymentId: UUID? = nil
     ) {
         guard amount > 0 else { return }
         let cleanSub = (subcategoryName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? subcategoryName : nil
@@ -377,7 +540,8 @@ class BudgetStore: ObservableObject {
             accountId: accountId,
             toAccountId: toAccountId,
             ledgerId: activeLedgerId,
-            note: note
+            note: note,
+            recurringPaymentId: recurringPaymentId
         )
         transactions.insert(record, at: 0)
         
@@ -424,6 +588,223 @@ class BudgetStore: ObservableObject {
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
+    }
+
+    // MARK: - Recurring Payments
+    func addRecurringPayment(_ payment: RecurringPayment, processImmediately: Bool = true) {
+        var newRule = payment
+        newRule.amount = cleanDecimal(payment.amount)
+        if newRule.ledgerId == nil {
+            newRule.ledgerId = activeLedgerId
+        }
+        recurringPayments.append(newRule)
+        save()
+        if processImmediately {
+            processDueRecurringPayments()
+        }
+    }
+    
+    func updateRecurringPayment(_ updated: RecurringPayment, processImmediately: Bool = true) {
+        guard let idx = recurringPayments.firstIndex(where: { $0.id == updated.id }) else { return }
+        var clean = updated
+        clean.amount = cleanDecimal(updated.amount)
+        recurringPayments[idx] = clean
+        save()
+        if processImmediately {
+            processDueRecurringPayments()
+        }
+    }
+    
+    func deleteRecurringPayment(_ payment: RecurringPayment) {
+        recurringPayments.removeAll { $0.id == payment.id }
+        save()
+    }
+    
+    func toggleRecurringPaymentActive(_ payment: RecurringPayment) {
+        guard let idx = recurringPayments.firstIndex(where: { $0.id == payment.id }) else { return }
+        recurringPayments[idx].isActive.toggle()
+        save()
+        if recurringPayments[idx].isActive {
+            processDueRecurringPayments()
+        }
+    }
+    
+    func skipNextOccurrence(for payment: RecurringPayment) {
+        guard let idx = recurringPayments.firstIndex(where: { $0.id == payment.id }) else { return }
+        let cal = Calendar.current
+        recurringPayments[idx].occurrenceIndex += 1
+        let nextDate = recurringPayments[idx].frequency.nextDate(
+            from: recurringPayments[idx].startDate,
+            occurrenceIndex: recurringPayments[idx].occurrenceIndex,
+            calendar: cal
+        )
+        recurringPayments[idx].nextDueDate = nextDate
+        if let end = recurringPayments[idx].endDate,
+           cal.startOfDay(for: nextDate) > cal.startOfDay(for: end) {
+            recurringPayments[idx].isActive = false
+        }
+        save()
+    }
+    
+    func triggerRecurringPaymentNow(_ payment: RecurringPayment) {
+        guard let idx = recurringPayments.firstIndex(where: { $0.id == payment.id }) else { return }
+        let rule = recurringPayments[idx]
+        guard rule.amount > 0,
+              accounts.contains(where: { $0.id == rule.accountId }) else { return }
+        if rule.type == .transfer {
+            guard let toId = rule.toAccountId,
+                  toId != rule.accountId,
+                  accounts.contains(where: { $0.id == toId }) else { return }
+        }
+        
+        let cal = Calendar.current
+        let now = Date()
+        let txDate = (cal.startOfDay(for: rule.nextDueDate) <= cal.startOfDay(for: now)) ? rule.nextDueDate : now
+        postRecurringOccurrence(for: rule, date: txDate, notify: false)
+        
+        recurringPayments[idx].lastProcessedDate = txDate
+        recurringPayments[idx].occurrenceIndex += 1
+        let nextDate = recurringPayments[idx].frequency.nextDate(
+            from: recurringPayments[idx].startDate,
+            occurrenceIndex: recurringPayments[idx].occurrenceIndex,
+            calendar: cal
+        )
+        recurringPayments[idx].nextDueDate = nextDate
+        if let end = recurringPayments[idx].endDate,
+           cal.startOfDay(for: nextDate) > cal.startOfDay(for: end) {
+            recurringPayments[idx].isActive = false
+        }
+        transactions.sort { $0.date > $1.date }
+        save()
+    }
+    
+    func processDueRecurringPayments(now: Date = Date()) {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: now)
+        var didChange = false
+        var postedCount = 0
+        var lastPostedSummary = ""
+        
+        for idx in recurringPayments.indices {
+            var rule = recurringPayments[idx]
+            guard rule.isActive, rule.amount > 0 else { continue }
+            guard accounts.contains(where: { $0.id == rule.accountId }) else { continue }
+            if rule.type == .transfer {
+                guard let toId = rule.toAccountId,
+                      toId != rule.accountId,
+                      accounts.contains(where: { $0.id == toId }) else { continue }
+            }
+            
+            var safety = 0
+            while rule.isActive && safety < 120 {
+                let dueDayStart = cal.startOfDay(for: rule.nextDueDate)
+                if let end = rule.endDate, dueDayStart > cal.startOfDay(for: end) {
+                    rule.isActive = false
+                    didChange = true
+                    break
+                }
+                if dueDayStart > todayStart {
+                    break
+                }
+                
+                let txDate = cal.isDate(rule.nextDueDate, inSameDayAs: now) ? now : rule.nextDueDate
+                let summary = postRecurringOccurrence(for: rule, date: txDate, notify: !rule.autoPost && postedCount < 3)
+                lastPostedSummary = summary
+                postedCount += 1
+                
+                rule.lastProcessedDate = txDate
+                rule.occurrenceIndex += 1
+                let nextDate = rule.frequency.nextDate(
+                    from: rule.startDate,
+                    occurrenceIndex: rule.occurrenceIndex,
+                    calendar: cal
+                )
+                rule.nextDueDate = nextDate
+                if let end = rule.endDate,
+                   cal.startOfDay(for: nextDate) > cal.startOfDay(for: end) {
+                    rule.isActive = false
+                }
+                didChange = true
+                safety += 1
+            }
+            
+            recurringPayments[idx] = rule
+        }
+        
+        if didChange {
+            transactions.sort { $0.date > $1.date }
+            save()
+            if postedCount > 0 && notifyOnAutoCapture {
+                if postedCount == 1 && !lastPostedSummary.isEmpty {
+                    sendCaptureNotification(
+                        title: t("Recurring Payment Processed", "已處理定期收支"),
+                        body: lastPostedSummary
+                    )
+                } else {
+                    sendCaptureNotification(
+                        title: t("Recurring Payments Processed", "已處理定期收支"),
+                        body: t("Processed \(postedCount) scheduled recurring entries.", "已處理 \(postedCount) 筆到期定期收支。")
+                    )
+                }
+            }
+        }
+    }
+    
+    @discardableResult
+    private func postRecurringOccurrence(for rule: RecurringPayment, date: Date, notify: Bool) -> String {
+        let trimmedTitle = rule.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNote = rule.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combinedNote: String = {
+            if !trimmedTitle.isEmpty && !trimmedNote.isEmpty {
+                return "\(trimmedTitle) • \(trimmedNote)"
+            } else if !trimmedTitle.isEmpty {
+                return trimmedTitle
+            }
+            return trimmedNote
+        }()
+        
+        let record = TransactionRecord(
+            type: rule.type,
+            amount: cleanDecimal(rule.amount),
+            date: date,
+            categoryName: rule.type == .transfer ? t("Transfer", "轉帳") : rule.categoryName,
+            subcategoryName: rule.type == .transfer ? nil : rule.subcategoryName,
+            categoryIcon: rule.type == .transfer ? "arrow.left.arrow.right" : rule.categoryIcon,
+            accountId: rule.accountId,
+            toAccountId: rule.type == .transfer ? rule.toAccountId : nil,
+            ledgerId: rule.ledgerId ?? activeLedgerId,
+            note: combinedNote,
+            recurringPaymentId: rule.id
+        )
+        
+        if rule.autoPost {
+            transactions.insert(record, at: 0)
+            applyBalanceImpact(for: record, reverse: false)
+        } else {
+            pendingTransactions.insert(record, at: 0)
+            if notify && notifyOnAutoCapture {
+                sendPendingNotificationSync(for: record)
+            }
+        }
+        
+        let sign = (record.type == .income) ? "+" : (record.type == .transfer ? "⇄" : "-")
+        let cur = accountCurrency(for: record.accountId)
+        let label = trimmedTitle.isEmpty ? record.categoryName : trimmedTitle
+        return "\(sign)\(cur) \(formatExactDecimal(record.amount)) • \(label) (\(accountName(for: record.accountId)))"
+    }
+    
+    func monthlyRecurringEstimates() -> (expense: Double, income: Double) {
+        var exp = 0.0
+        var inc = 0.0
+        for rule in activeLedgerRecurringPayments where rule.isActive {
+            let monthly = rule.amount * rule.frequency.monthlyEquivalentFactor
+            if rule.type == .expense {
+                exp += monthly
+            } else if rule.type == .income {
+                inc += monthly
+            }
+        }
+        return (cleanDecimal(exp), cleanDecimal(inc))
     }
 
     private func applyBalanceImpact(for record: TransactionRecord, reverse: Bool) {
@@ -996,6 +1377,7 @@ class BudgetStore: ObservableObject {
             accounts: accounts,
             transactions: transactions,
             pendingTransactions: pendingTransactions,
+            recurringPayments: recurringPayments,
             ledgers: ledgers,
             activeLedgerId: activeLedgerId,
             language: language,
@@ -1027,6 +1409,7 @@ class BudgetStore: ObservableObject {
         self.accounts = decoded.accounts
         self.transactions = decoded.transactions
         self.pendingTransactions = decoded.pendingTransactions ?? []
+        self.recurringPayments = decoded.recurringPayments ?? []
         self.language = decoded.language
         self.theme = decoded.theme
         self.currency = decoded.currency
@@ -1043,6 +1426,7 @@ class BudgetStore: ObservableObject {
             setupDefaultLedgers()
         }
         save()
+        processDueRecurringPayments()
     }
     
     func exportCSV() -> String {
@@ -1079,6 +1463,7 @@ class BudgetStore: ObservableObject {
             self.accounts = decoded.accounts
             self.transactions = decoded.transactions
             self.pendingTransactions = decoded.pendingTransactions ?? []
+            self.recurringPayments = decoded.recurringPayments ?? []
             self.language = decoded.language
             self.theme = decoded.theme
             self.currency = decoded.currency
@@ -1094,6 +1479,7 @@ class BudgetStore: ObservableObject {
             } else {
                 setupDefaultLedgers()
             }
+            processDueRecurringPayments()
         } else {
             setupDefaultData()
             save()
@@ -1131,6 +1517,7 @@ class BudgetStore: ObservableObject {
         ]
         transactions = []
         pendingTransactions = []
+        recurringPayments = []
     }
     
     func t(_ en: String, _ zh: String) -> String {
