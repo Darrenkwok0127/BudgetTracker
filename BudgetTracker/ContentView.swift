@@ -2345,11 +2345,6 @@ struct PaymentCaptureSettingsView: View {
                     .font(.headline)
                 }
                 
-                HStack {
-                    Spacer()
-                    ShortcutsLink()
-                    Spacer()
-                }
                 .listRowBackground(Color.clear)
             }
             
@@ -2443,11 +2438,34 @@ extension Color {
     }
 }
 
+#if os(iOS)
+private struct DecimalPadDoneModifier: ViewModifier {
+    @FocusState private var isFocused: Bool
+    
+    func body(content: Content) -> some View {
+        content
+            .keyboardType(.decimalPad)
+            .focused($isFocused)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    if isFocused {
+                        Spacer()
+                        Button(BudgetStore.shared.t("Done", "完成")) {
+                            isFocused = false
+                        }
+                        .bold()
+                    }
+                }
+            }
+    }
+}
+#endif
+
 extension View {
     @ViewBuilder
     func iOSDecimalPad() -> some View {
         #if os(iOS)
-        self.keyboardType(.decimalPad)
+        self.modifier(DecimalPadDoneModifier())
         #else
         self
         #endif
@@ -2462,3 +2480,4 @@ extension View {
         #endif
     }
 }
+
