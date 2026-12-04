@@ -295,8 +295,22 @@ class BudgetStore: ObservableObject {
     }
     
     var netWorth: Double {
-        accounts.reduce(0) { $0 + $1.balance }
-    }
+            let total = accounts.reduce(Decimal(0)) { partial, acc in
+                partial + (Decimal(string: formatExactDecimal(acc.balance)) ?? Decimal(acc.balance))
+            }
+            return NSDecimalNumber(decimal: total).doubleValue
+        }
+
+        // Exact base-10 addition/subtraction (prevents 164.70000000000002 drift)
+        private func exactAdd(_ a: Double, _ b: Double) -> Double {
+            let decA = Decimal(string: formatExactDecimal(a)) ?? Decimal(a)
+            let decB = Decimal(string: formatExactDecimal(b)) ?? Decimal(b)
+            return NSDecimalNumber(decimal: decA + decB).doubleValue
+        }
+
+        func cleanDecimal(_ value: Double) -> Double {
+            Double(formatExactDecimal(value)) ?? value
+        }
     
     var activeLedger: LedgerItem? {
         ledgers.first(where: { $0.id == activeLedgerId }) ?? ledgers.first
@@ -404,21 +418,23 @@ class BudgetStore: ObservableObject {
     }
     
     private func applyBalanceImpact(for record: TransactionRecord, reverse: Bool) {
-        let sign: Double = reverse ? -1.0 : 1.0
-        if let idx = accounts.firstIndex(where: { $0.id == record.accountId }) {
-            switch record.type {
-            case .expense:
-                accounts[idx].balance -= record.amount * sign
-            case .income:
-                accounts[idx].balance += record.amount * sign
-            case .transfer:
-                accounts[idx].balance -= record.amount * sign
-                if let toId = record.toAccountId, let toIdx = accounts.firstIndex(where: { $0.id == toId }) {
-                    accounts[toIdx].balance += record.amount * sign
+            let sign: Double = reverse ? -1.0 : 1.0
+            let delta = cleanDecimal(record.amount) * sign
+
+            if let idx = accounts.firstIndex(where: { $0.id == record.accountId }) {
+                switch record.type {
+                case .expense:
+                    accounts[idx].balance = exactAdd(accounts[idx].balance, -delta)
+                case .income:
+                    accounts[idx].balance = exactAdd(accounts[idx].balance, delta)
+                case .transfer:
+                    accounts[idx].balance = exactAdd(accounts[idx].balance, -delta)
+                    if let toId = record.toAccountId, let toIdx = accounts.firstIndex(where: { $0.id == toId }) {
+                        accounts[toIdx].balance = exactAdd(accounts[toIdx].balance, delta)
+                    }
                 }
             }
         }
-    }
     
     func transactions(for accountId: UUID) -> [TransactionRecord] {
         activeLedgerTransactions

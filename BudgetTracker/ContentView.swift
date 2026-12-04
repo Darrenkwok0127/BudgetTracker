@@ -656,7 +656,7 @@ struct AddTransactionSheet: View {
                     isActive: isContinuousInput
                 ) { isContinuousInput.toggle() }
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
             .padding(.horizontal, 4)
             .background(accentBlue)
             
@@ -868,13 +868,13 @@ struct AddTransactionSheet: View {
     }
     
     private func evaluateExpression(_ expr: String) -> Double {
-        var total: Double = 0
+        var total = Decimal(0)
         var currentNumber = ""
         var currentOp: Character = "+"
         
         for ch in expr + "+" {
             if ch == "+" || ch == "-" {
-                if let val = Double(currentNumber) {
+                if let val = Decimal(string: currentNumber) {
                     total = (currentOp == "+") ? (total + val) : (total - val)
                 }
                 currentNumber = ""
@@ -883,7 +883,7 @@ struct AddTransactionSheet: View {
                 currentNumber.append(ch)
             }
         }
-        return max(total, 0)
+        return total > 0 ? NSDecimalNumber(decimal: total).doubleValue : 0
     }
     
     private func saveRecord() {
@@ -1492,7 +1492,7 @@ struct EditAccountSheet: View {
         _name = State(initialValue: account.name)
         _icon = State(initialValue: account.icon)
         _currency = State(initialValue: account.currency)
-        _balanceText = State(initialValue: String(account.balance))
+        _balanceText = State(initialValue: BudgetStore.shared.formatExactDecimal(account.balance))
     }
     
     var body: some View {
