@@ -730,10 +730,8 @@ struct AddTransactionSheet: View {
                         selectedAccountId = acc.id
                         showAccountPicker = false
                     } label: {
-                        HStack {
-                            Image(systemName: acc.icon)
-                                .foregroundStyle(accentBlue)
-                                .frame(width: 28)
+                        HStack(spacing: 12) {
+                            AccountIconView(icon: acc.icon, size: 28)
                             Text(acc.name).foregroundStyle(Color.primary)
                             Spacer()
                             Text("\(acc.currency) \(store.formatExactDecimal(acc.balance))")
@@ -925,9 +923,13 @@ struct ToolbarActionButton: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.body.bold())
-                    .foregroundStyle(.white)
+                if icon.hasPrefix("emoji:") || icon.hasPrefix("brand:") {
+                    AccountIconView(icon: icon, size: 20)
+                } else {
+                    Image(systemName: icon)
+                        .font(.body.bold())
+                        .foregroundStyle(.white)
+                }
                 Text(label)
                     .font(.caption2.bold())
                     .lineLimit(1)
@@ -1263,7 +1265,7 @@ struct AddCategorySheet: View {
     }
 }
 
-// MARK: - TAB 2: Accounts Menu (With Balance Mask / Unmask Toggle)
+// MARK: - TAB 2: Accounts Menu (With Balance Mask / Unmask + Custom Account Icons)
 struct AccountsView: View {
     @EnvironmentObject var store: BudgetStore
     @AppStorage("isBalanceMasked") private var isBalanceMasked = false
@@ -1302,16 +1304,14 @@ struct AccountsView: View {
                 }
                 .listRowBackground(Color.clear)
                 
-                // Account List with Mask/Unmask Button in Header
+                // Account List with Mask/Unmask Button
                 Section {
                     ForEach(store.accounts) { acc in
                         NavigationLink {
                             AccountDetailView(accountId: acc.id)
                         } label: {
-                            HStack {
-                                Image(systemName: acc.icon)
-                                    .foregroundStyle(Color.accentColor)
-                                    .frame(width: 30)
+                            HStack(spacing: 12) {
+                                AccountIconView(icon: acc.icon, size: 32)
                                 Text(acc.name)
                                     .font(.body.weight(.medium))
                                 Spacer()
@@ -1365,9 +1365,9 @@ struct AccountsView: View {
 }
 
 struct AccountDetailView: View {
-    @AppStorage("isBalanceMasked") private var isBalanceMasked = false
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
+    @AppStorage("isBalanceMasked") private var isBalanceMasked = false
     let accountId: UUID
     
     @State private var showEditSheet = false
@@ -1387,9 +1387,7 @@ struct AccountDetailView: View {
                 List {
                     Section {
                         VStack(spacing: 8) {
-                            Image(systemName: acc.icon)
-                                .font(.largeTitle)
-                                .foregroundStyle(Color.accentColor)
+                            AccountIconView(icon: acc.icon, size: 54)
                             Text(acc.name).font(.headline)
                             Text(isBalanceMasked
                                  ? "\(acc.currency) ••••••"
@@ -1480,12 +1478,6 @@ struct EditAccountSheet: View {
     @State private var balanceText: String
     @State private var showDeleteConfirm = false
     
-    let availableIcons = [
-        "wave.3.right.circle.fill", "building.columns.fill", "building.columns",
-        "creditcard.fill", "wallet.pass.fill", "qrcode", "banknote.fill",
-        "dollarsign.circle.fill", "iphone", "applelogo"
-    ]
-    
     init(account: AccountItem, onDeleted: @escaping () -> Void) {
         self.originalAccount = account
         self.onDeleted = onDeleted
@@ -1514,20 +1506,8 @@ struct EditAccountSheet: View {
                     }
                 }
                 
-                Section(store.t("Icon", "圖示")) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 12) {
-                        ForEach(availableIcons, id: \.self) { ic in
-                            Image(systemName: ic)
-                                .font(.title3)
-                                .frame(width: 44, height: 44)
-                                .foregroundStyle(icon == ic ? Color.accentColor : Color.primary)
-                                .background(icon == ic ? Color.accentColor.opacity(0.2) : Color.clear)
-                                .clipShape(Circle())
-                                .onTapGesture { icon = ic }
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
+                // New Bank Badges + Emoji + Symbols Picker
+                AccountIconPickerSection(selectedIcon: $icon)
                 
                 Section {
                     Button(role: .destructive) { showDeleteConfirm = true } label: {
@@ -1547,7 +1527,7 @@ struct EditAccountSheet: View {
                         updated.name = name
                         updated.icon = icon
                         updated.currency = currency
-                        updated.balance = Double(balanceText) ?? originalAccount.balance
+                        updated.balance = store.cleanDecimal(Double(balanceText) ?? originalAccount.balance)
                         store.updateAccount(updated)
                         dismiss()
                     }
@@ -1635,24 +1615,29 @@ struct AddAccountSheet: View {
     @State private var name = ""
     @State private var balanceText = "0"
     @State private var currency = "HKD"
-    @State private var icon = "building.columns.fill"
-    let icons = ["wave.3.right.circle.fill", "building.columns.fill", "creditcard.fill", "wallet.pass.fill", "qrcode", "dollarsign.circle.fill"]
+    @State private var icon = "brand:hsbc"
     
     var body: some View {
         NavigationStack {
             Form {
-                TextField(store.t("Account Name", "帳戶名稱"), text: $name)
-                Picker(store.t("Currency", "貨幣"), selection: $currency) {
-                    ForEach(BudgetStore.supportedCurrencies, id: \.self) { cur in
-                        Text(cur).tag(cur)
+                Section(store.t("Account Info", "帳戶資料")) {
+                    TextField(store.t("Account Name", "帳戶名稱"), text: $name)
+                    Picker(store.t("Currency", "貨幣"), selection: $currency) {
+                        ForEach(BudgetStore.supportedCurrencies, id: \.self) { cur in
+                            Text(cur).tag(cur)
+                        }
+                    }
+                    HStack {
+                        Text(store.t("Initial Balance", "初始餘額"))
+                        Spacer()
+                        TextField("0.00", text: $balanceText)
+                            .iOSDecimalPad()
+                            .multilineTextAlignment(.trailing)
                     }
                 }
-                TextField(store.t("Initial Balance", "初始餘額"), text: $balanceText).iOSDecimalPad()
-                Picker(store.t("Icon", "圖示"), selection: $icon) {
-                    ForEach(icons, id: \.self) { ic in
-                        Label(ic, systemImage: ic).tag(ic)
-                    }
-                }
+                
+                // New Bank Badges + Emoji + Symbols Picker
+                AccountIconPickerSection(selectedIcon: $icon)
             }
             .navigationTitle(store.t("New Account", "新增帳戶"))
             .onAppear { currency = store.currency }
@@ -1662,7 +1647,12 @@ struct AddAccountSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(store.t("Save", "儲存")) {
-                        store.addAccount(name: name, icon: icon, initialBalance: Double(balanceText) ?? 0, currency: currency)
+                        store.addAccount(
+                            name: name,
+                            icon: icon,
+                            initialBalance: store.cleanDecimal(Double(balanceText) ?? 0),
+                            currency: currency
+                        )
                         dismiss()
                     }
                     .disabled(name.isEmpty)
@@ -2437,7 +2427,177 @@ struct PaymentCaptureSettingsView: View {
         .iOSInlineTitle()
     }
 }
+// MARK: - Branded HK Bank / E-Wallet Badges, Custom Emoji & SF Symbol Renderer
+struct AccountBrandStyle {
+    let key: String
+    let label: String
+    let shortText: String
+    let bgColor: Color
+    let textColor: Color
+    
+    static let all: [AccountBrandStyle] = [
+        AccountBrandStyle(key: "brand:hsbc", label: "HSBC", shortText: "HSBC", bgColor: Color(red: 0.85, green: 0.08, blue: 0.12), textColor: .white),
+        AccountBrandStyle(key: "brand:octopus", label: "Octopus", shortText: "八", bgColor: Color(red: 0.96, green: 0.48, blue: 0.12), textColor: .white),
+        AccountBrandStyle(key: "brand:payme", label: "PayMe", shortText: "PayMe", bgColor: Color(red: 0.86, green: 0.12, blue: 0.25), textColor: .white),
+        AccountBrandStyle(key: "brand:alipayhk", label: "AlipayHK", shortText: "支", bgColor: Color(red: 0.09, green: 0.47, blue: 1.0), textColor: .white),
+        AccountBrandStyle(key: "brand:bochk", label: "BOCHK", shortText: "中銀", bgColor: Color(red: 0.65, green: 0.07, blue: 0.18), textColor: .white),
+        AccountBrandStyle(key: "brand:hangseng", label: "Hang Seng", shortText: "恒生", bgColor: Color(red: 0.0, green: 0.45, blue: 0.30), textColor: .white),
+        AccountBrandStyle(key: "brand:mox", label: "Mox", shortText: "Mox", bgColor: Color(red: 0.05, green: 0.16, blue: 0.36), textColor: Color(red: 0.25, green: 0.85, blue: 0.85)),
+        AccountBrandStyle(key: "brand:zabank", label: "ZA Bank", shortText: "ZA", bgColor: Color(red: 0.08, green: 0.72, blue: 0.42), textColor: .white),
+        AccountBrandStyle(key: "brand:wechatpay", label: "WeChat Pay", shortText: "微", bgColor: Color(red: 0.04, green: 0.75, blue: 0.37), textColor: .white),
+        AccountBrandStyle(key: "brand:applepay", label: "Apple Pay", shortText: "Pay", bgColor: Color.black, textColor: .white),
+        AccountBrandStyle(key: "brand:commbank", label: "CommBank", shortText: "CBA", bgColor: Color(red: 1.0, green: 0.80, blue: 0.0), textColor: .black)
+    ]
+    
+    static func match(_ key: String) -> AccountBrandStyle? {
+        all.first(where: { $0.key == key })
+    }
+}
 
+struct AccountIconView: View {
+    let icon: String
+    var size: CGFloat = 28
+    
+    var body: some View {
+        if icon.hasPrefix("emoji:") {
+            let emoji = String(icon.dropFirst(6))
+            Text(emoji.isEmpty ? "💳" : emoji)
+                .font(.system(size: size * 0.72))
+                .frame(width: size, height: size)
+        } else if let brand = AccountBrandStyle.match(icon) {
+            Text(brand.shortText)
+                .font(.system(size: brand.shortText.count > 2 ? size * 0.28 : size * 0.42, weight: .heavy, design: .rounded))
+                .foregroundStyle(brand.textColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .frame(width: size, height: size)
+                .background(brand.bgColor)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+        } else {
+            Image(systemName: icon)
+                .font(.system(size: size * 0.62, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+struct AccountIconPickerSection: View {
+    @EnvironmentObject var store: BudgetStore
+    @Binding var selectedIcon: String
+    
+    @State private var pickerTab = 0 // 0 = Brands, 1 = Emoji, 2 = SF Symbols
+    @State private var customEmoji = ""
+    
+    let quickEmojis = [
+        "🏦", "💳", "💵", "👛", "🐙", "📱",
+        "💰", "🪙", "🦘", "✈️", "🛍️", "🏠",
+        "📈", "🎁", "💎", "🧧"
+    ]
+    
+    let sfSymbols = [
+        "building.columns.fill", "building.columns", "creditcard.fill", "wallet.pass.fill",
+        "banknote.fill", "wave.3.right.circle.fill", "qrcode", "dollarsign.circle.fill",
+        "yensign.circle.fill", "sterlingsign.circle.fill", "eurosign.circle.fill", "iphone",
+        "applelogo", "briefcase.fill", "chart.line.uptrend.xyaxis", "bag.fill",
+        "airplane", "house.fill", "tram.fill", "lock.shield.fill"
+    ]
+    
+    var body: some View {
+        Section(store.t("Icon", "圖示")) {
+            // Live Preview
+            HStack {
+                Spacer()
+                AccountIconView(icon: selectedIcon, size: 52)
+                Spacer()
+            }
+            .padding(.vertical, 4)
+            
+            Picker("", selection: $pickerTab) {
+                Text(store.t("Banks", "銀行／錢包")).tag(0)
+                Text(store.t("Emoji", "表情符號")).tag(1)
+                Text(store.t("Symbols", "系統圖示")).tag(2)
+            }
+            .pickerStyle(.segmented)
+            
+            if pickerTab == 0 {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64))], spacing: 12) {
+                    ForEach(AccountBrandStyle.all, id: \.key) { brand in
+                        VStack(spacing: 4) {
+                            AccountIconView(icon: brand.key, size: 40)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .stroke(selectedIcon == brand.key ? Color.accentColor : Color.clear, lineWidth: 2.5)
+                                        .padding(-3)
+                                )
+                            Text(brand.label)
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .foregroundStyle(.secondary)
+                        }
+                        .onTapGesture { selectedIcon = brand.key }
+                    }
+                }
+                .padding(.vertical, 6)
+            } else if pickerTab == 1 {
+                HStack {
+                    Text(store.t("Custom Emoji", "自訂 Emoji"))
+                    Spacer()
+                    TextField("🐙", text: $customEmoji)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 80)
+                        .onChange(of: customEmoji) { _, newValue in
+                            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let firstChar = trimmed.first {
+                                let single = String(firstChar)
+                                if customEmoji != single { customEmoji = single }
+                                selectedIcon = "emoji:\(single)"
+                            }
+                        }
+                }
+                
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 46))], spacing: 10) {
+                    ForEach(quickEmojis, id: \.self) { em in
+                        let key = "emoji:\(em)"
+                        Text(em)
+                            .font(.title2)
+                            .frame(width: 42, height: 42)
+                            .background(selectedIcon == key ? Color.accentColor.opacity(0.22) : Color.clear)
+                            .clipShape(Circle())
+                            .onTapGesture {
+                                customEmoji = em
+                                selectedIcon = key
+                            }
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 46))], spacing: 10) {
+                    ForEach(sfSymbols, id: \.self) { ic in
+                        Image(systemName: ic)
+                            .font(.title3)
+                            .frame(width: 42, height: 42)
+                            .foregroundStyle(selectedIcon == ic ? Color.accentColor : Color.primary)
+                            .background(selectedIcon == ic ? Color.accentColor.opacity(0.2) : Color.clear)
+                            .clipShape(Circle())
+                            .onTapGesture { selectedIcon = ic }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .onAppear {
+            if selectedIcon.hasPrefix("brand:") {
+                pickerTab = 0
+            } else if selectedIcon.hasPrefix("emoji:") {
+                pickerTab = 1
+                customEmoji = String(selectedIcon.dropFirst(6))
+            } else {
+                pickerTab = 2
+            }
+        }
+    }
+}
 // MARK: - Cross-Platform UI Helpers
 extension Color {
     static var appBackground: Color {
