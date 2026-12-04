@@ -1875,12 +1875,13 @@ struct TransactionsView: View {
     }
 }
 
-// MARK: - Edit Transaction Detail Sheet
+// MARK: - Edit Transaction Detail Sheet (Supports Changing Expense / Income / Transfer)
 struct EditTransactionSheet: View {
     @EnvironmentObject var store: BudgetStore
     @Environment(\.dismiss) var dismiss
     let originalRecord: TransactionRecord
     
+    @State private var type: TransactionType
     @State private var amountText: String
     @State private var selectedCategoryName: String
     @State private var selectedCategoryIcon: String
@@ -1893,18 +1894,19 @@ struct EditTransactionSheet: View {
     
     init(record: TransactionRecord) {
         self.originalRecord = record
+        _type = State(initialValue: record.type)
         _amountText = State(initialValue: BudgetStore.shared.formatExactDecimal(record.amount))
         _selectedCategoryName = State(initialValue: record.categoryName)
         _selectedCategoryIcon = State(initialValue: record.categoryIcon)
         _selectedSubcategory = State(initialValue: record.subcategoryName ?? "")
         _accountId = State(initialValue: record.accountId)
-        _toAccountId = State(initialValue: record.toAccountId)
+        _toAccountId = State(initialValue: record.toAccountId ?? BudgetStore.shared.accounts.first(where: { $0.id != record.accountId })?.id)
         _date = State(initialValue: record.date)
         _note = State(initialValue: record.note)
     }
     
     var matchingCategories: [CategoryItem] {
-        store.categories.filter { $0.type == originalRecord.type }
+        store.categories.filter { $0.type == type }
     }
     
     var activeCategory: CategoryItem? {
@@ -1916,7 +1918,35 @@ struct EditTransactionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(store.t("Amount", "金額")) {
+                // Transaction Type Switcher + Amount
+                Section(store.t("Type & Amount", "類型與金額")) {
+                    Picker(store.t("Type", "類型"), selection: $type) {
+                        Text(store.t("Expense (-)", "支出 (-)")).tag(TransactionType.expense)
+                        Text(store.t("Income (+)", "收入 (+)")).tag(TransactionType.income)
+                        Text(store.t("Transfer (⇄)", "轉帳 (⇄)")).tag(TransactionType.transfer)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: type) { _, newType in
+                        if newType == .transfer {
+                            selectedCategoryName = store.t("Transfer", "轉帳")
+                            selectedCategoryIcon = "arrow.left.arrow.right"
+                            selectedSubcategory = ""
+                            if toAccountId == nil || toAccountId == accountId {
+                                toAccountId = store.accounts.first(where: { $0.id != accountId })?.id
+                            }
+                        } else if let firstCat = store.categories.first(where: { $0.type == newType }) {
+                            // Keep existing category if it already matches the new type, otherwise pick the first one
+                            let alreadyMatches = store.categories.contains(where: {
+                                $0.type == newType && ($0.nameEN == selectedCategoryName || $0.nameZH == selectedCategoryName)
+                            })
+                            if !alreadyMatches {
+                                selectedCategoryName = firstCat.localizedName(store.language)
+                                selectedCategoryIcon = firstCat.icon
+                                selectedSubcategory = ""
+                            }
+                        }
+                    }
+                    
                     HStack {
                         Text(store.accountCurrency(for: accountId)).bold()
                         TextField("0.00", text: $amountText)
@@ -1925,16 +1955,16 @@ struct EditTransactionSheet: View {
                     }
                 }
                 
-                if originalRecord.type == .transfer {
+                if type == .transfer {
                     Section(store.t("Transfer Accounts", "轉帳帳戶")) {
                         Picker(store.t("From Account", "轉出帳戶"), selection: $accountId) {
                             ForEach(store.accounts) { acc in
-                                Text(acc.name).tag(acc.id)
+                                Text("\(acc.name) (\(acc.currency))").tag(acc.id)
                             }
                         }
                         Picker(store.t("To Account", "轉入帳戶"), selection: $toAccountId) {
                             ForEach(store.accounts) { acc in
-                                Text(acc.name).tag(Optional(acc.id))
+                                Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
                             }
                         }
                     }
@@ -1964,7 +1994,7 @@ struct EditTransactionSheet: View {
                             }
                         }
                         
-                        Picker(store.t("Account", "帳戶"), selection: $accountId) {
+                        Picker(type == .income ? store.t("Receiving Account", "入帳帳戶") : store.t("Payment Account", "付款帳戶"), selection: $accountId) {
                             ForEach(store.accounts) { acc in
                                 Text("\(acc.name) (\(acc.currency))").tag(acc.id)
                             }
@@ -1993,18 +2023,23 @@ struct EditTransactionSheet: View {
                     Button(store.t("Save", "儲存")) {
                         guard let val = Double(amountText), val > 0 else { return }
                         var updated = originalRecord
-                        updated.amount = val
-                        updated.categoryName = selectedCategoryName
-                        updated.categoryIcon = selectedCategoryIcon
-                        updated.subcategoryName = selectedSubcategory.isEmpty ? nil : selectedSubcategory
+                        updated.type = type
+                        updated.amount = store.cleanDecimal(val)
+                        updated.categoryName = (type == .transfer) ? store.t("Transfer", "轉帳") : selectedCategoryName
+                        updated.categoryIcon = (type == .transfer) ? "arrow.left.arrow.right" : selectedCategoryIcon
+                        updated.subcategoryName = (type == .transfer || selectedSubcategory.isEmpty) ? nil : selectedSubcategory
                         updated.accountId = accountId
-                        updated.toAccountId = (originalRecord.type == .transfer) ? toAccountId : nil
+                        updated.toAccountId = (type == .transfer) ? toAccountId : nil
                         updated.date = date
                         updated.note = note
                         store.updateTransaction(originalRecord, with: updated)
                         dismiss()
                     }
-                    .disabled(Double(amountText) == nil || (Double(amountText) ?? 0) <= 0 || (originalRecord.type == .transfer && accountId == toAccountId))
+                    .disabled(
+                        Double(amountText) == nil ||
+                        (Double(amountText) ?? 0) <= 0 ||
+                        (type == .transfer && (toAccountId == nil || accountId == toAccountId))
+                    )
                 }
             }
             .alert(store.t("Delete this record?", "確定刪除此紀錄？"), isPresented: $showDeleteConfirm) {
