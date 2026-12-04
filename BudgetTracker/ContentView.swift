@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 import AppIntents
 
@@ -2427,26 +2428,32 @@ struct PaymentCaptureSettingsView: View {
         .iOSInlineTitle()
     }
 }
-// MARK: - Branded HK Bank / E-Wallet Badges, Custom Emoji & SF Symbol Renderer
+// MARK: - Branded HK Bank / E-Wallet Real Icons, Custom Emoji & SF Symbol Renderer
 struct AccountBrandStyle {
     let key: String
     let label: String
     let shortText: String
     let bgColor: Color
     let textColor: Color
+    let appStoreId: String?
+    let country: String
+    
+    var assetName: String {
+        key.replacingOccurrences(of: "brand:", with: "icon_")
+    }
     
     static let all: [AccountBrandStyle] = [
-        AccountBrandStyle(key: "brand:hsbc", label: "HSBC", shortText: "HSBC", bgColor: Color(red: 0.85, green: 0.08, blue: 0.12), textColor: .white),
-        AccountBrandStyle(key: "brand:octopus", label: "Octopus", shortText: "八", bgColor: Color(red: 0.96, green: 0.48, blue: 0.12), textColor: .white),
-        AccountBrandStyle(key: "brand:payme", label: "PayMe", shortText: "PayMe", bgColor: Color(red: 0.86, green: 0.12, blue: 0.25), textColor: .white),
-        AccountBrandStyle(key: "brand:alipayhk", label: "AlipayHK", shortText: "支", bgColor: Color(red: 0.09, green: 0.47, blue: 1.0), textColor: .white),
-        AccountBrandStyle(key: "brand:bochk", label: "BOCHK", shortText: "中銀", bgColor: Color(red: 0.65, green: 0.07, blue: 0.18), textColor: .white),
-        AccountBrandStyle(key: "brand:hangseng", label: "Hang Seng", shortText: "恒生", bgColor: Color(red: 0.0, green: 0.45, blue: 0.30), textColor: .white),
-        AccountBrandStyle(key: "brand:mox", label: "Mox", shortText: "Mox", bgColor: Color(red: 0.05, green: 0.16, blue: 0.36), textColor: Color(red: 0.25, green: 0.85, blue: 0.85)),
-        AccountBrandStyle(key: "brand:zabank", label: "ZA Bank", shortText: "ZA", bgColor: Color(red: 0.08, green: 0.72, blue: 0.42), textColor: .white),
-        AccountBrandStyle(key: "brand:wechatpay", label: "WeChat Pay", shortText: "微", bgColor: Color(red: 0.04, green: 0.75, blue: 0.37), textColor: .white),
-        AccountBrandStyle(key: "brand:applepay", label: "Apple Pay", shortText: "Pay", bgColor: Color.black, textColor: .white),
-        AccountBrandStyle(key: "brand:commbank", label: "CommBank", shortText: "CBA", bgColor: Color(red: 1.0, green: 0.80, blue: 0.0), textColor: .black)
+        AccountBrandStyle(key: "brand:hsbc", label: "HSBC", shortText: "HSBC", bgColor: Color(red: 0.85, green: 0.08, blue: 0.12), textColor: .white, appStoreId: "1164066737", country: "hk"),
+        AccountBrandStyle(key: "brand:octopus", label: "Octopus", shortText: "八", bgColor: Color(red: 0.96, green: 0.48, blue: 0.12), textColor: .white, appStoreId: "1114430602", country: "hk"),
+        AccountBrandStyle(key: "brand:payme", label: "PayMe", shortText: "PayMe", bgColor: Color(red: 0.86, green: 0.12, blue: 0.25), textColor: .white, appStoreId: "1184264977", country: "hk"),
+        AccountBrandStyle(key: "brand:alipayhk", label: "AlipayHK", shortText: "支", bgColor: Color(red: 0.09, green: 0.47, blue: 1.0), textColor: .white, appStoreId: "1210638245", country: "hk"),
+        AccountBrandStyle(key: "brand:bochk", label: "BOCHK", shortText: "中銀", bgColor: Color(red: 0.65, green: 0.07, blue: 0.18), textColor: .white, appStoreId: "1534534188", country: "hk"),
+        AccountBrandStyle(key: "brand:hangseng", label: "Hang Seng", shortText: "恒生", bgColor: Color(red: 0.0, green: 0.45, blue: 0.30), textColor: .white, appStoreId: "1039256353", country: "hk"),
+        AccountBrandStyle(key: "brand:mox", label: "Mox", shortText: "Mox", bgColor: Color(red: 0.05, green: 0.16, blue: 0.36), textColor: Color(red: 0.25, green: 0.85, blue: 0.85), appStoreId: "1505743481", country: "hk"),
+        AccountBrandStyle(key: "brand:zabank", label: "ZA Bank", shortText: "ZA", bgColor: Color(red: 0.08, green: 0.72, blue: 0.42), textColor: .white, appStoreId: "1477150600", country: "hk"),
+        AccountBrandStyle(key: "brand:wechatpay", label: "WeChat Pay", shortText: "微", bgColor: Color(red: 0.04, green: 0.75, blue: 0.37), textColor: .white, appStoreId: "414478124", country: "hk"),
+        AccountBrandStyle(key: "brand:commbank", label: "CommBank", shortText: "CBA", bgColor: Color(red: 1.0, green: 0.80, blue: 0.0), textColor: .black, appStoreId: "310251202", country: "au"),
+        AccountBrandStyle(key: "brand:applepay", label: "Apple Pay", shortText: "Pay", bgColor: Color.black, textColor: .white, appStoreId: nil, country: "hk")
     ]
     
     static func match(_ key: String) -> AccountBrandStyle? {
@@ -2454,9 +2461,78 @@ struct AccountBrandStyle {
     }
 }
 
+#if os(iOS)
+@MainActor
+final class BrandIconLoader: ObservableObject {
+    static let shared = BrandIconLoader()
+    
+    @Published private(set) var images: [String: UIImage] = [:]
+    private var loadingKeys: Set<String> = []
+    
+    private struct ITunesLookupResponse: Decodable {
+        let results: [ITunesAppResult]
+    }
+    private struct ITunesAppResult: Decodable {
+        let artworkUrl512: String?
+        let artworkUrl100: String?
+    }
+    
+    private func cacheURL(for key: String) -> URL? {
+        let safeName = key.replacingOccurrences(of: ":", with: "_")
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("brand_\(safeName).png")
+    }
+    
+    func image(for brand: AccountBrandStyle) -> UIImage? {
+        // 1. Check in-memory cache
+        if let mem = images[brand.key] { return mem }
+        // 2. Check optional local Xcode Assets (e.g. icon_hsbc)
+        if let bundled = UIImage(named: brand.assetName) { return bundled }
+        // 3. Check local disk cache (instant offline load, no @Published mutation during render)
+        if let url = cacheURL(for: brand.key),
+           let data = try? Data(contentsOf: url),
+           let diskImg = UIImage(data: data) {
+            return diskImg
+        }
+        return nil
+    }
+    
+    func loadIfNeeded(for brand: AccountBrandStyle) {
+        guard let appId = brand.appStoreId else { return }
+        if image(for: brand) != nil || loadingKeys.contains(brand.key) { return }
+        
+        loadingKeys.insert(brand.key)
+        Task {
+            defer { loadingKeys.remove(brand.key) }
+            guard let lookupURL = URL(string: "https://itunes.apple.com/lookup?id=\(appId)&country=\(brand.country)") else { return }
+            do {
+                let (jsonData, _) = try await URLSession.shared.data(from: lookupURL)
+                let decoded = try JSONDecoder().decode(ITunesLookupResponse.self, from: jsonData)
+                guard let urlStr = decoded.results.first?.artworkUrl512 ?? decoded.results.first?.artworkUrl100,
+                      let imgURL = URL(string: urlStr) else { return }
+                
+                let (imgData, _) = try await URLSession.shared.data(from: imgURL)
+                if let downloaded = UIImage(data: imgData) {
+                    if let saveURL = cacheURL(for: brand.key) {
+                        try? imgData.write(to: saveURL, options: .atomic)
+                    }
+                    self.images[brand.key] = downloaded
+                }
+            } catch {
+                // Keep fallback badge if offline
+            }
+        }
+    }
+}
+#endif
+
 struct AccountIconView: View {
     let icon: String
     var size: CGFloat = 28
+    #if os(iOS)
+    @ObservedObject private var loader = BrandIconLoader.shared
+    #endif
     
     var body: some View {
         if icon.hasPrefix("emoji:") {
@@ -2465,14 +2541,28 @@ struct AccountIconView: View {
                 .font(.system(size: size * 0.72))
                 .frame(width: size, height: size)
         } else if let brand = AccountBrandStyle.match(icon) {
-            Text(brand.shortText)
-                .font(.system(size: brand.shortText.count > 2 ? size * 0.28 : size * 0.42, weight: .heavy, design: .rounded))
-                .foregroundStyle(brand.textColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .frame(width: size, height: size)
-                .background(brand.bgColor)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            #if os(iOS)
+            Group {
+                if let uiImage = loader.image(for: brand) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        )
+                } else {
+                    fallbackBadge(for: brand)
+                }
+            }
+            .onAppear {
+                loader.loadIfNeeded(for: brand)
+            }
+            #else
+            fallbackBadge(for: brand)
+            #endif
         } else {
             Image(systemName: icon)
                 .font(.system(size: size * 0.62, weight: .semibold))
@@ -2480,7 +2570,20 @@ struct AccountIconView: View {
                 .frame(width: size, height: size)
         }
     }
+    
+    @ViewBuilder
+    private func fallbackBadge(for brand: AccountBrandStyle) -> some View {
+        Text(brand.shortText)
+            .font(.system(size: brand.shortText.count > 2 ? size * 0.28 : size * 0.42, weight: .heavy, design: .rounded))
+            .foregroundStyle(brand.textColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(width: size, height: size)
+            .background(brand.bgColor)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+    }
 }
+
 
 struct AccountIconPickerSection: View {
     @EnvironmentObject var store: BudgetStore
