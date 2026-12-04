@@ -407,6 +407,7 @@ class BudgetStore: ObservableObject {
     func confirmPendingTransaction(_ updatedRecord: TransactionRecord) {
         guard updatedRecord.amount > 0 else { return }
         pendingTransactions.removeAll { $0.id == updatedRecord.id }
+        clearPendingNotification(for: updatedRecord.id)
         transactions.insert(updatedRecord, at: 0)
         applyBalanceImpact(for: updatedRecord, reverse: false)
         save()
@@ -414,9 +415,17 @@ class BudgetStore: ObservableObject {
     
     func dismissPendingTransaction(_ pending: TransactionRecord) {
         pendingTransactions.removeAll { $0.id == pending.id }
+        clearPendingNotification(for: pending.id)
         save()
     }
     
+    func clearPendingNotification(for id: UUID) {
+        let identifier = "pending-\(id.uuidString)"
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+    }
+
     private func applyBalanceImpact(for record: TransactionRecord, reverse: Bool) {
             let sign: Double = reverse ? -1.0 : 1.0
             let delta = cleanDecimal(record.amount) * sign
