@@ -908,7 +908,7 @@ class BudgetStore: ObservableObject {
         return .expense
     }
     
-    // MARK: - 2. Capture Notification (Smart Two-Way Merge for HSBC DDA + Octopus Top-Up)
+    // MARK: - 2. Capture Notification (Smart Two-Way Merge + Non-Payment Filtering)
     @discardableResult
     func capturePaymentNotification(
         appName: String,
@@ -933,7 +933,17 @@ class BudgetStore: ObservableObject {
         }
         
         let lower = fullText.lowercased()
-        let ignoreKeywords = ["otp", "one-time password", "驗證碼", "verification code", "promotion", "優惠", "coupon", "已讀取卡", "沒有收費"]
+        let ignoreKeywords = [
+            // Security & Auth
+            "otp", "one-time password", "驗證碼", "verification code",
+            "security alert", "保安提示", "登入", "logged in", "login", "密碼", "password",
+            // Statements, Advices & Notices
+            "電子結單", "電子通知書", "月結單", "結單已發出", "通知書",
+            "estatement", "e-statement", "eadvice", "e-advice",
+            "statement is ready", "statement available", "account statement",
+            // Promos & Non-Charge Card Reads
+            "promotion", "優惠", "coupon", "已讀取卡", "沒有收費"
+        ]
         if ignoreKeywords.contains(where: { lower.contains($0) }) {
             return t("Ignored non-payment notification.", "已略過非付款通知。")
         }
@@ -944,9 +954,10 @@ class BudgetStore: ObservableObject {
             ?? parseAmount(from: bodyWithoutBalance)
             ?? parseAmount(from: cleanTitle)
         
-        guard let amount = amount, amount > 0 else {
+        guard let rawAmount = amount, rawAmount > 0 else {
             return t("No payment amount found in notification.", "通知中找不到交易金額。")
         }
+        let cleanAmt = cleanDecimal(rawAmount)
         
         let detectionText = [cleanTitle, cleanSubtitle, bodyWithoutBalance]
             .filter { !$0.isEmpty }
@@ -989,7 +1000,7 @@ class BudgetStore: ObservableObject {
         if isBankDDA {
             // Case 1: Wallet "增值" arrived FIRST as a pending Transfer -> merge HSBC source account into it
             if let existingIdx = pendingTransactions.firstIndex(where: {
-                $0.type == .transfer && $0.amount == amount && abs($0.date.timeIntervalSinceNow) < mergeWindow
+                $0.type == .transfer && $0.amount == cleanAmt && abs($0.date.timeIntervalSinceNow) < mergeWindow
             }) {
                 pendingTransactions[existingIdx].accountId = primaryAcc.id
                 if !pendingTransactions[existingIdx].note.contains(displayDetail.prefix(12)) {
@@ -1000,9 +1011,8 @@ class BudgetStore: ObservableObject {
                 save()
                 return t("Merged HSBC DDA into Octopus Top-Up transfer.", "已將銀行直接付款合併至八達通增值轉帳。")
             }
-            // If Wallet top-up was already confirmed within 5 mins, skip duplicate
             if transactions.contains(where: {
-                $0.type == .transfer && $0.amount == amount && abs($0.date.timeIntervalSinceNow) < mergeWindow
+                $0.type == .transfer && $0.amount == cleanAmt && abs($0.date.timeIntervalSinceNow) < mergeWindow
             }) {
                 return t("Duplicate top-up already recorded.", "已略過重複的增值通知。")
             }
@@ -1010,7 +1020,7 @@ class BudgetStore: ObservableObject {
             // Case 2: HSBC DDA arrived FIRST as a pending Expense -> UPGRADE it to a Transfer (HSBC -> Octopus)
             if let existingIdx = pendingTransactions.firstIndex(where: {
                 let isPriorDDA = $0.note.contains("直接付款授權") || $0.note.lowercased().contains("direct debit")
-                return ($0.type == .transfer || isPriorDDA) && $0.amount == amount && abs($0.date.timeIntervalSinceNow) < mergeWindow
+                return ($0.type == .transfer || isPriorDDA) && $0.amount == cleanAmt && abs($0.date.timeIntervalSinceNow) < mergeWindow
             }) {
                 pendingTransactions[existingIdx].type = .transfer
                 pendingTransactions[existingIdx].categoryName = t("Transfer", "轉帳")
@@ -1028,7 +1038,7 @@ class BudgetStore: ObservableObject {
                 return t("Upgraded HSBC DDA + Octopus alert into Transfer.", "已將銀行直接付款升級並合併為八達通增值轉帳。")
             }
             if transactions.contains(where: {
-                $0.type == .transfer && $0.amount == amount && abs($0.date.timeIntervalSinceNow) < mergeWindow
+                $0.type == .transfer && $0.amount == cleanAmt && abs($0.date.timeIntervalSinceNow) < mergeWindow
             }) {
                 return t("Duplicate top-up already recorded.", "已略過重複的增值通知。")
             }
@@ -1058,14 +1068,14 @@ class BudgetStore: ObservableObject {
         if let latest = pendingTransactions.first,
            latest.accountId == fromAccountId,
            latest.type == txType,
-           latest.amount == amount,
+           latest.amount == cleanAmt,
            abs(latest.date.timeIntervalSinceNow) < 8 {
             return t("Duplicate pending payment skipped.", "已略過重複待確認通知。")
         }
         
         let record = TransactionRecord(
             type: txType,
-            amount: amount,
+            amount: cleanAmt,
             date: Date(),
             categoryName: catName,
             subcategoryName: smartMatchSubcategory(merchantOrText: categorySearchText, category: matchedCat),
@@ -1080,7 +1090,7 @@ class BudgetStore: ObservableObject {
         let displayAccName = (txType == .transfer)
             ? "\(accountName(for: fromAccountId)) → \(accountName(for: toAccountId))"
             : primaryAcc.name
-        let summary = "\(sign)\(primaryAcc.currency) \(formatExactDecimal(amount)) • \(catName) (\(displayAccName))"
+        let summary = "\(sign)\(primaryAcc.currency) \(formatExactDecimal(cleanAmt)) • \(catName) (\(displayAccName))"
         
         if forcePending || !isAutoSaveCapturedPayments {
             pendingTransactions.insert(record, at: 0)
@@ -1089,8 +1099,7 @@ class BudgetStore: ObservableObject {
                 sendPendingNotificationSync(for: record)
             }
             return t("Added to Pending Area: ", "已加入主頁待確認區：") + summary
-        }
-        else {
+        } else {
             transactions.insert(record, at: 0)
             applyBalanceImpact(for: record, reverse: false)
             save()
@@ -1171,28 +1180,41 @@ class BudgetStore: ObservableObject {
         UNUserNotificationCenter.current().add(request)
     }
     
-    // MARK: - 3. Amount Parser (Supports HKD$, HK$, AUD$, A$, 港幣, 澳元)
-        func parseAmount(from text: String) -> Double? {
-            let patterns = [
-                "(?:HKD\\$|HK\\$|AUD\\$|A\\$|AU\\$|HKD|AUD|USD|RMB|CNY|港元|港幣|澳元|澳幣|\\$)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)",
-                "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?)\\s*(?:HKD|AUD|港元|港幣|澳元|澳幣|元)",
-                "([0-9]+(?:,[0-9]{3})*\\.[0-9]{1,2})",
-                "([0-9]+(?:\\.[0-9]+)?)"
-            ]
-            for pattern in patterns {
-                if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-                    let nsText = text as NSString
-                    let range = NSRange(location: 0, length: nsText.length)
-                    if let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1 {
-                        let numStr = nsText.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
-                        if let val = Double(numStr), val > 0 {
-                            return val
-                        }
+    // MARK: - 3. Amount Parser (Strips Account Numbers & Dates; Never Grabs Bare Integers)
+    func parseAmount(from text: String) -> Double? {
+        // Strip masked/full bank account numbers (e.g. 195-790XXX-XXX), dates, and times first
+        let noisePatterns = [
+            #"[0-9]{2,4}-[0-9xX*]{3,8}-[0-9xX*]{2,6}"#,
+            #"[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}"#,
+            #"[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{2,4}"#,
+            #"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"#
+        ]
+        var sanitized = text
+        for noise in noisePatterns {
+            sanitized = sanitized.replacingOccurrences(of: noise, with: " ", options: .regularExpression)
+        }
+        
+        // Require either a currency prefix, currency suffix, or an explicit decimal number (no bare integers!)
+        let patterns = [
+            #"(?:HKD\$|HK\$|AUD\$|A\$|AU\$|US\$|HKD|AUD|USD|RMB|CNY|港元|港幣|澳元|澳幣|\$)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)"#,
+            #"([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:HKD|AUD|USD|RMB|CNY|港元|港幣|澳元|澳幣|元)"#,
+            #"(?<![0-9.])([0-9]+(?:,[0-9]{3})*\.[0-9]{1,2})(?![0-9.])"#
+        ]
+        
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
+                let nsText = sanitized as NSString
+                let range = NSRange(location: 0, length: nsText.length)
+                if let match = regex.firstMatch(in: sanitized, range: range), match.numberOfRanges > 1 {
+                    let numStr = nsText.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
+                    if let val = Double(numStr), val > 0 {
+                        return val
                     }
                 }
             }
-            return nil
         }
+        return nil
+    }
     
     // MARK: - Smart Account Matcher (No longer lets "銀包" hijack HSBC Apple Pay!)
         func smartMatchAccount(sourceHint: String, text: String) -> AccountItem? {
