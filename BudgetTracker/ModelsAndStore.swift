@@ -361,6 +361,103 @@ struct RecurringPayment: Identifiable, Codable, Hashable {
     }
 }
 
+// MARK: - Shortcut Classification Rule Models
+enum ShortcutAmountMatchMode: String, Codable, CaseIterable, Hashable {
+    case any
+    case exactList
+    case range
+    
+    func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .any: return lang == .english ? "Any Amount" : "不限金額"
+        case .exactList: return lang == .english ? "Specific Price(s)" : "指定金額"
+        case .range: return lang == .english ? "Amount Range" : "金額範圍"
+        }
+    }
+}
+
+struct ShortcutRule: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var isEnabled: Bool
+    var keywords: [String]
+    var amountMatchMode: ShortcutAmountMatchMode
+    var matchAmounts: [Double]
+    var minAmount: Double?
+    var maxAmount: Double?
+    var accountFilterId: UUID?
+    var targetType: TransactionType
+    var targetCategoryId: UUID?
+    var targetCategoryName: String
+    var targetSubcategory: String?
+    var targetAccountId: UUID?
+    
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        isEnabled: Bool = true,
+        keywords: [String] = [],
+        amountMatchMode: ShortcutAmountMatchMode = .any,
+        matchAmounts: [Double] = [],
+        minAmount: Double? = nil,
+        maxAmount: Double? = nil,
+        accountFilterId: UUID? = nil,
+        targetType: TransactionType = .expense,
+        targetCategoryId: UUID? = nil,
+        targetCategoryName: String,
+        targetSubcategory: String? = nil,
+        targetAccountId: UUID? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.isEnabled = isEnabled
+        self.keywords = keywords
+        self.amountMatchMode = amountMatchMode
+        self.matchAmounts = matchAmounts
+        self.minAmount = minAmount
+        self.maxAmount = maxAmount
+        self.accountFilterId = accountFilterId
+        self.targetType = targetType
+        self.targetCategoryId = targetCategoryId
+        self.targetCategoryName = targetCategoryName
+        self.targetSubcategory = targetSubcategory
+        self.targetAccountId = targetAccountId
+    }
+    
+    enum CodingKeys: String, CodingKey {
+        case id, name, isEnabled, keywords, amountMatchMode, matchAmounts
+        case minAmount, maxAmount, accountFilterId
+        case targetType, targetCategoryId, targetCategoryName, targetSubcategory, targetAccountId
+    }
+    
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
+        amountMatchMode = try c.decodeIfPresent(ShortcutAmountMatchMode.self, forKey: .amountMatchMode) ?? .any
+        matchAmounts = try c.decodeIfPresent([Double].self, forKey: .matchAmounts) ?? []
+        minAmount = try c.decodeIfPresent(Double.self, forKey: .minAmount)
+        maxAmount = try c.decodeIfPresent(Double.self, forKey: .maxAmount)
+        accountFilterId = try c.decodeIfPresent(UUID.self, forKey: .accountFilterId)
+        targetType = try c.decodeIfPresent(TransactionType.self, forKey: .targetType) ?? .expense
+        targetCategoryId = try c.decodeIfPresent(UUID.self, forKey: .targetCategoryId)
+        targetCategoryName = try c.decodeIfPresent(String.self, forKey: .targetCategoryName) ?? ""
+        targetSubcategory = try c.decodeIfPresent(String.self, forKey: .targetSubcategory)
+        targetAccountId = try c.decodeIfPresent(UUID.self, forKey: .targetAccountId)
+    }
+}
+
+struct NotificationClassificationResult {
+    var category: CategoryItem?
+    var categoryName: String
+    var categoryIcon: String
+    var subcategoryName: String?
+    var overrideAccountId: UUID?
+    var matchedRule: ShortcutRule?
+}
+
 // MARK: - Persistent Data Container
 struct SavedAppData: Codable {
     var categories: [CategoryItem]
@@ -368,6 +465,7 @@ struct SavedAppData: Codable {
     var transactions: [TransactionRecord]
     var pendingTransactions: [TransactionRecord]?
     var recurringPayments: [RecurringPayment]?
+    var shortcutRules: [ShortcutRule]?
     var ledgers: [LedgerItem]?
     var activeLedgerId: UUID?
     var language: AppLanguage
@@ -408,6 +506,7 @@ class BudgetStore: ObservableObject {
     @Published var transactions: [TransactionRecord] = []
     @Published var pendingTransactions: [TransactionRecord] = []
     @Published var recurringPayments: [RecurringPayment] = []
+    @Published var shortcutRules: [ShortcutRule] = []
     @Published var ledgers: [LedgerItem] = []
     @Published var activeLedgerId: UUID = UUID()
     @Published var language: AppLanguage = .english
@@ -1054,15 +1153,22 @@ class BudgetStore: ObservableObject {
             })?.id ?? accounts.first(where: { $0.id != toAccountId })?.id ?? primaryAcc.id
         }
         
-        let categorySearchText = !cleanSubtitle.isEmpty ? "\(cleanSubtitle) \(bodyWithoutBalance)" : detectionText
-        let matchedCat = smartMatchCategory(merchantOrText: categorySearchText, type: txType)
+        let classification = classifyNotification(
+            fullText: fullText,
+            detectionText: detectionText,
+            amount: cleanAmt,
+            accountId: fromAccountId,
+            type: txType
+        )
         
-        let catName: String = (txType == .transfer)
-            ? t("Transfer", "轉帳")
-            : (matchedCat?.localizedName(language) ?? (txType == .income ? t("Income", "收入") : t("Shopping", "購物")))
-        let catIcon: String = (txType == .transfer)
-            ? "arrow.left.arrow.right"
-            : (matchedCat?.icon ?? (txType == .income ? "banknote.fill" : "cart.fill"))
+        if txType != .transfer, let overrideAccId = classification.overrideAccountId {
+            fromAccountId = overrideAccId
+        }
+        let effectivePrimaryAcc = accounts.first(where: { $0.id == fromAccountId }) ?? primaryAcc
+        
+        let catName = classification.categoryName
+        let catIcon = classification.categoryIcon
+        let matchedSubcategory = classification.subcategoryName
         
         // Standard deduplication within 8 seconds
         if let latest = pendingTransactions.first,
@@ -1078,7 +1184,7 @@ class BudgetStore: ObservableObject {
             amount: cleanAmt,
             date: Date(),
             categoryName: catName,
-            subcategoryName: smartMatchSubcategory(merchantOrText: categorySearchText, category: matchedCat),
+            subcategoryName: matchedSubcategory,
             categoryIcon: catIcon,
             accountId: fromAccountId,
             toAccountId: toAccountId,
@@ -1087,10 +1193,11 @@ class BudgetStore: ObservableObject {
         )
         
         let sign = (txType == .income) ? "+" : (txType == .transfer ? "⇄" : "-")
+        let catWithSub = matchedSubcategory.map { "\(catName) • \($0)" } ?? catName
         let displayAccName = (txType == .transfer)
             ? "\(accountName(for: fromAccountId)) → \(accountName(for: toAccountId))"
-            : primaryAcc.name
-        let summary = "\(sign)\(primaryAcc.currency) \(formatExactDecimal(cleanAmt)) • \(catName) (\(displayAccName))"
+            : effectivePrimaryAcc.name
+        let summary = "\(sign)\(effectivePrimaryAcc.currency) \(formatExactDecimal(cleanAmt)) • \(catWithSub) (\(displayAccName))"
         
         if forcePending || !isAutoSaveCapturedPayments {
             pendingTransactions.insert(record, at: 0)
@@ -1272,33 +1379,272 @@ class BudgetStore: ObservableObject {
             return bestAccount ?? accounts.first
         }
     
-    func smartMatchCategory(merchantOrText: String, type: TransactionType = .expense) -> CategoryItem? {
-            let lower = merchantOrText.lowercased()
-            if type == .income {
-                return categories.first(where: { $0.type == .income })
-            }
-            let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "九巴", "城巴", "鐵路", "港鐵", "巴士", "小巴", "電車", "渡輪"]
-            let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡", "消費"]
-
-            if transportKeys.contains(where: { lower.contains($0) }) {
-                return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通")) })
-            }
-            if foodKeys.contains(where: { lower.contains($0) }) {
-                return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("food") || $0.nameZH.contains("餐飲")) })
-            }
-            return categories.first(where: { $0.type == .expense && ($0.nameEN.lowercased().contains("shop") || $0.nameZH.contains("購物")) }) ?? categories.first(where: { $0.type == .expense })
+    // MARK: - Shortcut Rules & Smart Category / Subcategory Matching
+    func textMatchesKeyword(_ text: String, keyword: String) -> Bool {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lowerText = text.lowercased()
+        let lowerKey = trimmed.lowercased()
+        
+        // For short pure-ASCII alphanumeric keywords (e.g. "bus", "mtr", "car"), use word boundaries
+        // so they don't falsely match inside words like "minibus", "business", or "card".
+        let isPureASCIIAlnum = lowerKey.unicodeScalars.allSatisfy {
+            ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57)
         }
+        if isPureASCIIAlnum && lowerKey.count <= 5 {
+            let escaped = NSRegularExpression.escapedPattern(for: lowerKey)
+            let pattern = "(?<![a-z0-9])" + escaped + "(?![a-z0-9])"
+            return lowerText.range(of: pattern, options: .regularExpression) != nil
+        }
+        return lowerText.contains(lowerKey)
+    }
+    
+    func matchesShortcutRule(
+        _ rule: ShortcutRule,
+        text: String,
+        amount: Double,
+        matchedAccountId: UUID?
+    ) -> Bool {
+        guard rule.isEnabled else { return false }
+        
+        let cleanKeywords = rule.keywords
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        
+        let hasAmountCondition: Bool = {
+            switch rule.amountMatchMode {
+            case .any: return false
+            case .exactList: return !rule.matchAmounts.isEmpty
+            case .range: return rule.minAmount != nil || rule.maxAmount != nil
+            }
+        }()
+        let hasAccountCondition = rule.accountFilterId != nil
+        
+        // Never allow an empty catch-all rule with zero conditions
+        guard !cleanKeywords.isEmpty || hasAmountCondition || hasAccountCondition else {
+            return false
+        }
+        
+        if let filterAccountId = rule.accountFilterId, matchedAccountId != filterAccountId {
+            return false
+        }
+        
+        if !cleanKeywords.isEmpty {
+            let matchesAnyKeyword = cleanKeywords.contains { textMatchesKeyword(text, keyword: $0) }
+            if !matchesAnyKeyword {
+                return false
+            }
+        }
+        
+        let cleanAmt = cleanDecimal(amount)
+        switch rule.amountMatchMode {
+        case .any:
+            break
+        case .exactList:
+            guard !rule.matchAmounts.isEmpty else { return false }
+            let matchesExact = rule.matchAmounts.contains { abs(cleanDecimal($0) - cleanAmt) < 0.0001 }
+            if !matchesExact { return false }
+        case .range:
+            if let minA = rule.minAmount, cleanAmt + 0.0001 < cleanDecimal(minA) {
+                return false
+            }
+            if let maxA = rule.maxAmount, cleanAmt - 0.0001 > cleanDecimal(maxA) {
+                return false
+            }
+        }
+        
+        return true
+    }
+    
+    func classifyNotification(
+        fullText: String,
+        detectionText: String,
+        amount: Double,
+        accountId: UUID?,
+        type: TransactionType
+    ) -> NotificationClassificationResult {
+        if type == .transfer {
+            return NotificationClassificationResult(
+                category: nil,
+                categoryName: t("Transfer", "轉帳"),
+                categoryIcon: "arrow.left.arrow.right",
+                subcategoryName: nil,
+                overrideAccountId: nil,
+                matchedRule: nil
+            )
+        }
+        
+        // 1. Evaluate user-configured Shortcut Rules in order (first match wins)
+        if let rule = shortcutRules.first(where: {
+            $0.targetType == type && matchesShortcutRule($0, text: fullText, amount: amount, matchedAccountId: accountId)
+        }) {
+            let matchedCat = categories.first(where: { $0.id == rule.targetCategoryId })
+                ?? categories.first(where: {
+                    $0.type == rule.targetType && ($0.nameEN == rule.targetCategoryName || $0.nameZH == rule.targetCategoryName)
+                })
+            let catName = matchedCat?.localizedName(language) ?? (rule.targetCategoryName.isEmpty ? t("Shopping", "購物") : rule.targetCategoryName)
+            let catIcon = matchedCat?.icon ?? (type == .income ? "banknote.fill" : "cart.fill")
+            
+            var resolvedSub: String? = nil
+            if let rawSub = rule.targetSubcategory?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSub.isEmpty {
+                if let existingSub = matchedCat?.subcategories.first(where: { $0.caseInsensitiveCompare(rawSub) == .orderedSame }) {
+                    resolvedSub = existingSub
+                } else {
+                    resolvedSub = rawSub
+                }
+            }
+            
+            let validOverrideAcc = rule.targetAccountId.flatMap { accId in
+                accounts.contains(where: { $0.id == accId }) ? accId : nil
+            }
+            
+            return NotificationClassificationResult(
+                category: matchedCat,
+                categoryName: catName,
+                categoryIcon: catIcon,
+                subcategoryName: resolvedSub,
+                overrideAccountId: validOverrideAcc,
+                matchedRule: rule
+            )
+        }
+        
+        // 2. Fallback to dynamic category & user-subcategory wording detection
+        let matchedCat = smartMatchCategory(merchantOrText: detectionText, type: type)
+        let matchedSub = smartMatchSubcategory(merchantOrText: detectionText, category: matchedCat)
+        let catName = matchedCat?.localizedName(language) ?? (type == .income ? t("Income", "收入") : t("Shopping", "購物"))
+        let catIcon = matchedCat?.icon ?? (type == .income ? "banknote.fill" : "cart.fill")
+        
+        return NotificationClassificationResult(
+            category: matchedCat,
+            categoryName: catName,
+            categoryIcon: catIcon,
+            subcategoryName: matchedSub,
+            overrideAccountId: nil,
+            matchedRule: nil
+        )
+    }
+    
+    func smartMatchCategory(merchantOrText: String, type: TransactionType = .expense) -> CategoryItem? {
+        let typedCategories = categories.filter { $0.type == type }
+        
+        // 1. Direct match against any user-created subcategory (longest match wins)
+        var bestSubMatch: (category: CategoryItem, length: Int)? = nil
+        for cat in typedCategories {
+            for sub in cat.subcategories {
+                let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, textMatchesKeyword(merchantOrText, keyword: trimmed) else { continue }
+                if bestSubMatch == nil || trimmed.count > bestSubMatch!.length {
+                    bestSubMatch = (cat, trimmed.count)
+                }
+            }
+        }
+        if let found = bestSubMatch?.category {
+            return found
+        }
+        
+        // 2. Direct match against user-created category names
+        if let directCat = typedCategories.first(where: {
+            textMatchesKeyword(merchantOrText, keyword: $0.nameEN) || textMatchesKeyword(merchantOrText, keyword: $0.nameZH)
+        }) {
+            return directCat
+        }
+        
+        if type == .income {
+            return typedCategories.first
+        }
+        
+        // 3. Common HK transit & dining keyword fallbacks
+        let transportKeys = ["kmb", "citybus", "mtr", "bus", "minibus", "tram", "ferry", "uber", "taxi", "九巴", "城巴", "鐵路", "港鐵", "巴士", "小巴", "電車", "渡輪"]
+        let foodKeys = ["mcdonald", "starbucks", "cafe", "restaurant", "coffee", "fairwood", "maxim", "7-eleven", "circle k", "foodpanda", "keeta", "tamjai", "譚仔", "大家樂", "大快活", "麥當勞", "餐", "茶記", "咖啡", "消費"]
+
+        if transportKeys.contains(where: { textMatchesKeyword(merchantOrText, keyword: $0) }) {
+            return typedCategories.first(where: { $0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通") }) ?? typedCategories.first
+        }
+        if foodKeys.contains(where: { textMatchesKeyword(merchantOrText, keyword: $0) }) {
+            return typedCategories.first(where: { $0.nameEN.lowercased().contains("food") || $0.nameZH.contains("餐飲") }) ?? typedCategories.first
+        }
+        return typedCategories.first(where: { $0.nameEN.lowercased().contains("shop") || $0.nameZH.contains("購物") }) ?? typedCategories.first
+    }
     
     func smartMatchSubcategory(merchantOrText: String, category: CategoryItem?) -> String? {
         guard let cat = category, !cat.subcategories.isEmpty else { return nil }
-        let lower = merchantOrText.lowercased()
-        if lower.contains("kmb") || lower.contains("citybus") || lower.contains("bus") || lower.contains("巴士") || lower.contains("九巴") || lower.contains("城巴") {
-            return cat.subcategories.first(where: { $0.lowercased().contains("bus") || $0.contains("巴士") })
+        
+        // Tier 1: Direct match against user-created subcategories (longest match wins so "minibus" beats "bus")
+        let directMatches = cat.subcategories.compactMap { sub -> String? in
+            let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, textMatchesKeyword(merchantOrText, keyword: trimmed) else { return nil }
+            return sub
         }
-        if lower.contains("mtr") || lower.contains("港鐵") {
-            return cat.subcategories.first(where: { $0.lowercased().contains("mtr") || $0.contains("港鐵") })
+        if let longestDirect = directMatches.max(by: { $0.count < $1.count }) {
+            return longestDirect
         }
+        
+        // Tier 2: Bilingual / HK merchant & transit aliases mapped strictly to user's existing subcategories
+        let aliasGroups: [(textTriggers: [String], excludedText: [String], subKeys: [String], excludedSubKeys: [String])] = [
+            (["minibus", "mini bus", "小巴", "專線小巴"], [], ["minibus", "mini bus", "小巴"], []),
+            (["kmb", "citybus", "bus", "巴士", "九巴", "城巴", "龍運", "lwb", "nlb"], ["minibus", "mini bus", "小巴"], ["bus", "巴士", "kmb", "citybus", "九巴", "城巴"], ["minibus", "mini bus", "小巴"]),
+            (["mtr", "港鐵", "地鐵", "輕鐵", "light rail", "airport express", "機場快線"], [], ["mtr", "港鐵", "地鐵", "輕鐵"], []),
+            (["taxi", "的士"], [], ["taxi", "的士"], []),
+            (["tram", "電車", "叮叮"], [], ["tram", "電車"], []),
+            (["ferry", "渡輪", "天星小輪", "star ferry"], [], ["ferry", "渡輪", "船"], []),
+            (["breakfast", "早餐"], [], ["breakfast", "早餐"], []),
+            (["lunch", "午餐", "晏晝"], [], ["lunch", "午餐", "晏晝"], []),
+            (["dinner", "晚餐", "夜晚飯"], [], ["dinner", "晚餐", "夜晚飯"], []),
+            (["coffee", "starbucks", "pacific coffee", "cafe", "咖啡", "奶茶", "飲品", "嘢飲", "drink"], [], ["coffee", "咖啡", "嘢飲", "飲品", "drink"], []),
+            (["dessert", "甜品", "糖水", "雪糕", "cake"], [], ["dessert", "甜品"], []),
+            (["snack", "小食"], [], ["snack", "小食"], [])
+        ]
+        
+        for group in aliasGroups {
+            let textTriggered = group.textTriggers.contains { textMatchesKeyword(merchantOrText, keyword: $0) }
+            let textExcluded = group.excludedText.contains { textMatchesKeyword(merchantOrText, keyword: $0) }
+            guard textTriggered && !textExcluded else { continue }
+            
+            if let matchedSub = cat.subcategories.first(where: { sub in
+                let hasKey = group.subKeys.contains { textMatchesKeyword(sub, keyword: $0) }
+                let hasExcluded = group.excludedSubKeys.contains { textMatchesKeyword(sub, keyword: $0) }
+                return hasKey && !hasExcluded
+            }) {
+                return matchedSub
+            }
+        }
+        
         return nil
+    }
+    
+    // MARK: - Shortcut Rules CRUD
+    func addShortcutRule(_ rule: ShortcutRule) {
+        shortcutRules.append(rule)
+        save()
+    }
+    
+    func updateShortcutRule(_ updated: ShortcutRule) {
+        if let idx = shortcutRules.firstIndex(where: { $0.id == updated.id }) {
+            shortcutRules[idx] = updated
+            save()
+        }
+    }
+    
+    func deleteShortcutRules(at offsets: IndexSet) {
+        shortcutRules.remove(atOffsets: offsets)
+        save()
+    }
+    
+    func deleteShortcutRule(_ rule: ShortcutRule) {
+        shortcutRules.removeAll { $0.id == rule.id }
+        save()
+    }
+    
+    func moveShortcutRules(from source: IndexSet, to destination: Int) {
+        shortcutRules.move(fromOffsets: source, toOffset: destination)
+        save()
+    }
+    
+    func toggleShortcutRuleEnabled(_ rule: ShortcutRule) {
+        if let idx = shortcutRules.firstIndex(where: { $0.id == rule.id }) {
+            shortcutRules[idx].isEnabled.toggle()
+            save()
+        }
     }
     
     // MARK: - Categories
@@ -1407,6 +1753,7 @@ class BudgetStore: ObservableObject {
             transactions: transactions,
             pendingTransactions: pendingTransactions,
             recurringPayments: recurringPayments,
+            shortcutRules: shortcutRules,
             ledgers: ledgers,
             activeLedgerId: activeLedgerId,
             language: language,
@@ -1439,6 +1786,7 @@ class BudgetStore: ObservableObject {
         self.transactions = decoded.transactions
         self.pendingTransactions = decoded.pendingTransactions ?? []
         self.recurringPayments = decoded.recurringPayments ?? []
+        self.shortcutRules = decoded.shortcutRules ?? []
         self.language = decoded.language
         self.theme = decoded.theme
         self.currency = decoded.currency
@@ -1493,6 +1841,7 @@ class BudgetStore: ObservableObject {
             self.transactions = decoded.transactions
             self.pendingTransactions = decoded.pendingTransactions ?? []
             self.recurringPayments = decoded.recurringPayments ?? []
+            self.shortcutRules = decoded.shortcutRules ?? []
             self.language = decoded.language
             self.theme = decoded.theme
             self.currency = decoded.currency
@@ -1547,6 +1896,7 @@ class BudgetStore: ObservableObject {
         transactions = []
         pendingTransactions = []
         recurringPayments = []
+        shortcutRules = []
     }
     
     func t(_ en: String, _ zh: String) -> String {

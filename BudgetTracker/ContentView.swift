@@ -147,7 +147,10 @@ struct MainMenuView: View {
                                         .frame(width: 30)
                                     
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(pending.categoryName) • \(store.accountName(for: pending.accountId))")
+                                        let catLabel = pending.subcategoryName != nil
+                                            ? "\(pending.categoryName) • \(pending.subcategoryName!)"
+                                            : pending.categoryName
+                                        Text("\(catLabel) • \(store.accountName(for: pending.accountId))")
                                             .font(.subheadline.bold())
                                             .foregroundStyle(Color.primary)
                                             .lineLimit(1)
@@ -2342,11 +2345,30 @@ struct SettingsView: View {
                     NavigationLink {
                         PaymentCaptureSettingsView()
                     } label: {
-                        Label(store.t("Auto-Record Setup (Octopus / AlipayHK / HSBC / PayMe)", "自動記帳設定（八達通 / AlipayHK / HSBC / PayMe）"), systemImage: "bell.badge.fill")
+                        Label(store.t("Auto-Record Setup", "自動記帳設定"), systemImage: "bell.badge.fill")
+                    }
+                    
+                    NavigationLink {
+                        ShortcutRulesView()
+                    } label: {
+                        HStack {
+                            Label(store.t("Shortcut Classification Rules", "捷徑自動分類規則"), systemImage: "slider.horizontal.3")
+                            Spacer()
+                            let enabledCount = store.shortcutRules.filter { $0.isEnabled }.count
+                            if enabledCount > 0 {
+                                Text("\(enabledCount)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.15))
+                                    .foregroundStyle(Color.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                        }
                     }
                 }
                 
-                Section(store.t("Ledgers (Swipe Left/Right to Switch)", "帳本管理（左右滑動切換）")) {
+                Section(store.t("Ledgers", "帳本管理")) {
                     ForEach(store.ledgers) { ledger in
                         HStack {
                             Label(ledger.name, systemImage: ledger.icon)
@@ -2484,6 +2506,7 @@ struct PaymentCaptureSettingsView: View {
                         store.save()
                     }
             }
+            
             Section(store.t("Apple Shortcuts", "Apple 捷徑")) {
                 Button {
                     if let url = URL(string: iCloudShortcutURL) {
@@ -2529,9 +2552,14 @@ struct PaymentCaptureSettingsView: View {
                 .foregroundStyle(.secondary)
             }
             
+            ShortcutRuleTestSection()
+            
             Section(store.t("Test Auto-Capture", "測試付款通知")) {
                 Button("Test Octopus Bus (-$4.3)") {
                     triggerTestNotification(app: "銀包", title: "八達通", subtitle: "巴士：HK$4.3", body: "你的新餘額為HK$53.30。")
+                }
+                Button("Test Octopus Minibus (-$4.2)") {
+                    triggerTestNotification(app: "銀包", title: "八達通", subtitle: "巴士：HK$4.2", body: "你的新餘額為HK$49.10。")
                 }
                 Button("Test HSBC Apple Pay (-$94.3)") {
                     triggerTestNotification(app: "銀包", title: "HSBC", subtitle: "Keeta", body: "HK$94.3")
