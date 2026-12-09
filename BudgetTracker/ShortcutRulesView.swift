@@ -110,7 +110,16 @@ struct ShortcutRuleTestSection: View {
                 .padding(.vertical, 2)
             }
             
-            if let preview = dryRunPreview(for: testText) {
+            if let ignoredReason = store.detectIgnoredNotificationReason(from: testText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised.slash.fill")
+                        .foregroundStyle(.orange)
+                    Text(ignoredReason)
+                        .font(.caption.bold())
+                        .foregroundStyle(.orange)
+                }
+                .padding(.vertical, 4)
+            } else if let preview = dryRunPreview(for: testText) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: preview.classification.categoryIcon)

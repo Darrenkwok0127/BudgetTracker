@@ -1007,6 +1007,123 @@ class BudgetStore: ObservableObject {
         return .expense
     }
     
+    // MARK: - 1B. Non-Payment & Advertisement Notification Filtering
+    func detectIgnoredNotificationReason(from fullText: String) -> String? {
+        let lower = fullText.lowercased()
+        
+        // 1. Always ignore security, auth, statements, and non-charge card reads
+        let hardIgnoreKeywords = [
+            "otp", "one-time password", "驗證碼", "verification code",
+            "security alert", "保安提示", "登入", "logged in", "login", "密碼", "password",
+            "電子結單", "電子通知書", "月結單", "結單已發出", "通知書",
+            "estatement", "e-statement", "eadvice", "e-advice",
+            "statement is ready", "statement available", "account statement",
+            "已讀取卡", "沒有收費"
+        ]
+        if hardIgnoreKeywords.contains(where: { lower.contains($0) }) {
+            return t("Ignored non-payment notification.", "已略過非付款通知。")
+        }
+        
+        if isPromotionalNotification(fullText) {
+            return t("Ignored promotional / advertisement notification.", "已略過推廣／廣告通知。")
+        }
+        
+        return nil
+    }
+    
+    func isPromotionalNotification(_ fullText: String) -> Bool {
+        let lower = fullText.lowercased()
+        
+        // Guard: If the alert contains unmistakable completed transaction wording
+        // (e.g. a friend's PayMe note mentioning "優惠" or a real cashback credited alert),
+        // do not misclassify it as an advertisement.
+        let completedTxSignals = [
+            "向您轉賬", "向您轉帳", "向你轉賬", "向你轉帳", "轉賬訊息為", "轉帳訊息為",
+            "已轉賬至您", "已轉帳至您", "已轉賬至你", "已轉帳至你",
+            "您已支付", "你已支付", "您已付款", "你已付款", "您已向", "你已向",
+            "從您的戶口", "從你的戶口", "透過直接付款授權", "direct debit",
+            "你的新餘額為", "新餘額為", "new balance is", "remaining balance is",
+            "auto-add value", "auto add value", "自動增值", "已增值",
+            "已存入您的", "已存入你的", "credited to your", "deposited into your",
+            "you paid", "paid you", "has paid you", "sent you", "transferred to you",
+            "you received", "have received", "has received", "refund of"
+        ]
+        if completedTxSignals.contains(where: { lower.contains($0) }) {
+            return false
+        }
+        
+        // Tier 1: Unambiguous advertisement & marketing phrases
+        let strongPromoKeywords = [
+            // Chinese promos, rewards & banking ads
+            "promotion", "優惠", "coupon", "優惠券", "現金券", "禮券",
+            "享高達", "獎賞高達", "回贈高達", "獎賞錢", "迎新", "迎新獎賞", "迎新優惠", "迎新禮遇",
+            "折扣", "限時優惠", "專屬優惠", "專屬禮遇", "推廣優惠", "推廣活動", "推廣",
+            "抽獎", "大抽獎", "獎品", "禮遇",
+            "立即加入", "立即申請", "立即登記", "立即開立", "立即體驗", "立即領取", "立即搶", "立即預訂", "立即了解",
+            "了解更多", "詳情請瀏覽", "條款及細則", "受條款及細則約束",
+            "買賣差價", "尊尚兌匯", "外匯優惠", "免息分期", "私人貸款", "稅務貸款", "實際年利率", "借定唔借", "投資涉及風險",
+            // English promos & ads
+            "welcome offer", "welcome bonus", "welcome reward",
+            "limited time", "limited-time", "exclusive offer", "special offer", "bonus offer", "cashback offer", "rebate offer",
+            "apply now", "join now", "sign up now", "register now", "enroll now", "claim now", "unlock now",
+            "learn more", "find out more", "tap to claim", "tap to unlock",
+            "lucky draw", "promo code", "promotional", "sponsored", "advertisement",
+            "terms apply", "t&c apply", "t&cs apply", "terms & conditions apply", "terms and conditions apply",
+            "discount", "apr as low as"
+        ]
+        if strongPromoKeywords.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        
+        // Tier 1B: Promotional regex patterns ("高達$6,888", "up to HK$500", "低至7折", "30% off", "可賺...獎賞")
+        let promoPatterns = [
+            #"(?:高達|up\s+to)\s*(?:hkd\$|hk\$|aud\$|a\$|au\$|us\$|\$)?\s*[0-9,]+(?:\.[0-9]+)?%?"#,
+            #"(?:低至|as\s+low\s+as)\s*[0-9]+(?:\.[0-9]+)?\s*(?:折|%)"#,
+            #"[0-9]+(?:\.[0-9]+)?\s*%\s*(?:off|discount)"#,
+            #"(?:可賺|賺取|可享|即享|即減|即搶|即賺|解鎖).{0,24}(?:\$|hk\$|hkd|獎賞|回贈|禮遇|折扣|優惠)"#
+        ]
+        if promoPatterns.contains(where: { lower.range(of: $0, options: .regularExpression) != nil }) {
+            return true
+        }
+        
+        // Tier 2: Multi-signal heuristic scoring for unseen ad formats (score >= 2 => Ad)
+        var adScore = 0
+        
+        let ctaSignals = [
+            "立即", "馬上", "即刻", "解鎖", "搶先", "尊享", "特選", "專屬", "限時",
+            "推薦好友", "推薦獎賞", "邀請", "開戶", "申請", "登記", "領取",
+            "unlock", "exclusive", "refer a friend", "new customer", "activate now", "don't miss", "hurry"
+        ]
+        if ctaSignals.contains(where: { lower.contains($0) }) {
+            adScore += 1
+        }
+        
+        let conditionalRewardSignals = [
+            "可享", "可獲", "可賺", "即可", "即享", "有機會", "最高", "積分", "印花",
+            "rewardcash", "bonus points", "chance to win", "eligible", "qualify", "earn "
+        ]
+        if conditionalRewardSignals.contains(where: { lower.contains($0) }) {
+            adScore += 1
+        }
+        
+        let discountOrRateSignals = ["%", "年利率"]
+        if discountOrRateSignals.contains(where: { lower.contains($0) }) ||
+           lower.range(of: #"[0-9]+(?:\.[0-9]+)?\s*折"#, options: .regularExpression) != nil {
+            adScore += 1
+        }
+        
+        let promoEmojis: [Character] = ["🎁", "🎉", "🔥", "✨", "🚀", "📣", "📢", "🏷", "🎊", "💎", "🥳", "🤑", "👇", "👉", "💥"]
+        if fullText.contains(where: { promoEmojis.contains($0) }) {
+            adScore += 1
+        }
+        
+        if fullText.contains("!") || fullText.contains("！") {
+            adScore += 1
+        }
+        
+        return adScore >= 2
+    }
+    
     // MARK: - 2. Capture Notification (Smart Two-Way Merge + Non-Payment Filtering)
     @discardableResult
     func capturePaymentNotification(
@@ -1032,19 +1149,8 @@ class BudgetStore: ObservableObject {
         }
         
         let lower = fullText.lowercased()
-        let ignoreKeywords = [
-            // Security & Auth
-            "otp", "one-time password", "驗證碼", "verification code",
-            "security alert", "保安提示", "登入", "logged in", "login", "密碼", "password",
-            // Statements, Advices & Notices
-            "電子結單", "電子通知書", "月結單", "結單已發出", "通知書",
-            "estatement", "e-statement", "eadvice", "e-advice",
-            "statement is ready", "statement available", "account statement",
-            // Promos & Non-Charge Card Reads
-            "promotion", "優惠", "coupon", "已讀取卡", "沒有收費"
-        ]
-        if ignoreKeywords.contains(where: { lower.contains($0) }) {
-            return t("Ignored non-payment notification.", "已略過非付款通知。")
+        if let ignoreReason = detectIgnoredNotificationReason(from: fullText) {
+            return ignoreReason
         }
         
         let bodyWithoutBalance = stripBalanceText(from: cleanBody)
