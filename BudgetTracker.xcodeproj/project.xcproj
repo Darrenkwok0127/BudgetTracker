@@ -12,8 +12,21 @@
   },
   "files": [
     { "path": "BudgetCalendarWidgetExtension.entitlements" },
-    { "kind": "folder", "path": "BudgetTracker", "target-membership": [ "BudgetTracker" ] },
     {
+      "kind": "folder",
+      "path": "BudgetTracker",
+      "target-membership": [
+        "BudgetTracker",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "BudgetTracker",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
       "kind": "folder",
       "path": "BudgetCalendarWidget",
       "target-membership": [
@@ -72,8 +85,10 @@
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "BudgetTracker/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "BudgetTracker",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.finance",
+        "INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",
@@ -115,8 +130,10 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME": "WidgetBackground",
         "CODE_SIGN_ENTITLEMENTS": "BudgetCalendarWidgetExtension.entitlements",
+        "CODE_SIGN_IDENTITY": "Apple Development",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
+        "DEVELOPMENT_TEAM": "9L3N9492YV",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "BudgetCalendarWidget/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "BudgetCalendarWidget",
@@ -130,6 +147,7 @@
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.darrenkwokpersonalteam.BudgetTracker.BudgetCalendarWidget",
         "PRODUCT_NAME": "$(TARGET_NAME)",
+        "PROVISIONING_PROFILE_SPECIFIER": "",
         "REGISTER_APP_GROUPS": "YES",
         "SDKROOT": "iphoneos",
         "SKIP_INSTALL": "YES",

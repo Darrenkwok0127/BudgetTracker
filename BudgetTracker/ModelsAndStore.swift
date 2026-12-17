@@ -523,21 +523,25 @@ class BudgetStore: ObservableObject {
     // Shared App Group ID (must match Signing & Capabilities -> App Groups)
     static let appGroupID = "group.com.mybudgettracker.shared"
     
-    private let fileURL: URL = {
+    // Primary local file inside App Sandbox Documents/ (visible in Xcode Download Container & Files app)
+    let localDocsFileURL: URL = {
         let localDocs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let localFile = localDocs.appendingPathComponent("BudgetTrackerData.json")
-        
-        if let sharedContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BudgetStore.appGroupID) {
-            let sharedFile = sharedContainer.appendingPathComponent("BudgetTrackerData.json")
-            // Migrate existing data into shared App Group on first run
-            if !FileManager.default.fileExists(atPath: sharedFile.path),
-               FileManager.default.fileExists(atPath: localFile.path) {
-                try? FileManager.default.copyItem(at: localFile, to: sharedFile)
-            }
-            return sharedFile
-        }
-        return localFile
+        return localDocs.appendingPathComponent("BudgetTrackerData.json")
     }()
+    
+    // Rolling fallback copy inside Library/Application Support/ (also included in Xcode Download Container)
+    private let rollingBackupFileURL: URL = {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return appSupport.appendingPathComponent("BudgetTrackerData_backup.json")
+    }()
+    
+    // Shared App Group file (for Widget & App Shortcuts)
+    private let sharedGroupFileURL: URL? = {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BudgetStore.appGroupID)?
+            .appendingPathComponent("BudgetTrackerData.json")
+    }()
+    
+    @Published private(set) var lastSavedAt: Date? = nil
     
     init() {
         load()
@@ -1886,7 +1890,171 @@ class BudgetStore: ObservableObject {
         
         let rawData = try Data(contentsOf: url)
         let decoded = try JSONDecoder().decode(SavedAppData.self, from: rawData)
+        applyLoadedData(decoded)
+        save()
+        processDueRecurringPayments()
+    }
+    
+    func exportCSV() -> String {
+        var csv = "Date,Ledger,Type,Category,Subcategory,Account,ToAccount,Amount,Currency,Note\n"
+        let df = ISO8601DateFormatter()
+        for tx in transactions {
+            let sub = tx.subcategoryName ?? ""
+            let cur = accountCurrency(for: tx.accountId)
+            let ledgerName = ledgers.first(where: { $0.id == tx.ledgerId })?.name ?? (ledgers.first?.name ?? "Personal")
+            let line = "\(df.string(from: tx.date)),\(ledgerName),\(tx.type.rawValue),\(tx.categoryName),\(sub),\(accountName(for: tx.accountId)),\(accountName(for: tx.toAccountId)),\(formatExactDecimal(tx.amount)),\(cur),\"\(tx.note.replacingOccurrences(of: "\"", with: "\"\""))\"\n"
+            csv.append(line)
+        }
+        return csv
+    }
+    
+    func resetAllData() {
+        let fm = FileManager.default
+        try? fm.removeItem(at: localDocsFileURL)
+        try? fm.removeItem(at: rollingBackupFileURL)
+        if let sharedURL = sharedGroupFileURL {
+            try? fm.removeItem(at: sharedURL)
+        }
+        setupDefaultData()
+        save()
+    }
+    
+    // MARK: - Persistence (Dual-Write: App Group + App Documents/BudgetTrackerData.json)
+    var localBackupExists: Bool {
+        FileManager.default.fileExists(atPath: localDocsFileURL.path)
+    }
+    
+    var localBackupModifiedDate: Date? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: localDocsFileURL.path)
+        return attrs?[.modificationDate] as? Date
+    }
+    
+    func save() {
+        guard let encoded = createFullBackupData() else { return }
+        let fm = FileManager.default
         
+        // Keep a rolling backup before overwriting local Documents file
+        if fm.fileExists(atPath: localDocsFileURL.path),
+           let existingData = try? Data(contentsOf: localDocsFileURL),
+           !existingData.isEmpty {
+            let supportDir = rollingBackupFileURL.deletingLastPathComponent()
+            try? fm.createDirectory(at: supportDir, withIntermediateDirectories: true)
+            try? existingData.write(to: rollingBackupFileURL, options: .atomic)
+        }
+        
+        // 1. Write to App Sandbox Documents/BudgetTrackerData.json (extractable via Xcode Container & Files app)
+        try? encoded.write(to: localDocsFileURL, options: .atomic)
+        
+        // 2. Write to Shared App Group container (for Widget & App Shortcuts)
+        if let sharedURL = sharedGroupFileURL {
+            try? encoded.write(to: sharedURL, options: .atomic)
+        }
+        
+        lastSavedAt = Date()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+    
+    @discardableResult
+    func reloadFromLocalDocumentsFile() -> Bool {
+        guard let localResult = decodeSavedData(at: localDocsFileURL) else {
+            return false
+        }
+        applyLoadedData(localResult.data)
+        if let sharedURL = sharedGroupFileURL,
+           let encoded = createFullBackupData() {
+            try? encoded.write(to: sharedURL, options: .atomic)
+        }
+        lastSavedAt = localResult.modifiedAt
+        WidgetCenter.shared.reloadAllTimelines()
+        processDueRecurringPayments()
+        return true
+    }
+    
+    func load() {
+        let fm = FileManager.default
+        let localResult = decodeSavedData(at: localDocsFileURL)
+        let sharedResult = sharedGroupFileURL.flatMap { decodeSavedData(at: $0) }
+        
+        var chosen: (data: SavedAppData, modifiedAt: Date)? = nil
+        var needsMirrorToLocal = false
+        var needsMirrorToShared = false
+        
+        if let local = localResult, let shared = sharedResult {
+            let localCount = userRecordCount(in: local.data)
+            let sharedCount = userRecordCount(in: shared.data)
+            
+            if sharedCount == 0 && localCount > 0 {
+                // Restored local Documents/BudgetTrackerData.json (e.g., via Xcode Replace Container) over empty App Group shell
+                chosen = local
+                needsMirrorToShared = true
+            } else if localCount == 0 && sharedCount > 0 {
+                // Existing user data in App Group while local Documents file is empty
+                chosen = shared
+                needsMirrorToLocal = true
+            } else if local.modifiedAt > shared.modifiedAt.addingTimeInterval(2) {
+                // User dropped a newer BudgetTrackerData.json into Documents/ via Files app / Finder
+                chosen = local
+                needsMirrorToShared = true
+            } else {
+                chosen = shared
+                if shared.modifiedAt > local.modifiedAt.addingTimeInterval(2) {
+                    needsMirrorToLocal = true
+                }
+            }
+        } else if let local = localResult {
+            chosen = local
+            needsMirrorToShared = (sharedGroupFileURL != nil)
+        } else if let shared = sharedResult {
+            chosen = shared
+            needsMirrorToLocal = true
+        } else if let backup = decodeSavedData(at: rollingBackupFileURL) {
+            chosen = backup
+            needsMirrorToLocal = true
+            needsMirrorToShared = (sharedGroupFileURL != nil)
+        }
+        
+        if let loaded = chosen {
+            applyLoadedData(loaded.data)
+            lastSavedAt = loaded.modifiedAt
+            
+            if let encoded = createFullBackupData() {
+                if needsMirrorToLocal {
+                    try? encoded.write(to: localDocsFileURL, options: .atomic)
+                }
+                if needsMirrorToShared, let sharedURL = sharedGroupFileURL {
+                    try? encoded.write(to: sharedURL, options: .atomic)
+                }
+            }
+            processDueRecurringPayments()
+        } else {
+            let hasExistingFile = fm.fileExists(atPath: localDocsFileURL.path)
+                || (sharedGroupFileURL.map { fm.fileExists(atPath: $0.path) } ?? false)
+            setupDefaultData()
+            // Only initialize files on disk if no file existed yet (never overwrite an unreadable existing file)
+            if !hasExistingFile {
+                save()
+            }
+        }
+    }
+    
+    private func decodeSavedData(at url: URL) -> (data: SavedAppData, modifiedAt: Date)? {
+        guard let raw = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(SavedAppData.self, from: raw) else {
+            return nil
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let modDate = (attrs?[.modificationDate] as? Date) ?? Date.distantPast
+        return (decoded, modDate)
+    }
+    
+    private func userRecordCount(in data: SavedAppData) -> Int {
+        data.transactions.count
+            + (data.pendingTransactions?.count ?? 0)
+            + (data.recurringPayments?.count ?? 0)
+            + (data.shortcutRules?.count ?? 0)
+    }
+    
+    private func applyLoadedData(_ decoded: SavedAppData) {
         self.categories = decoded.categories
         self.accounts = decoded.accounts
         self.transactions = decoded.transactions
@@ -1907,66 +2075,6 @@ class BudgetStore: ObservableObject {
             self.activeLedgerId = decoded.activeLedgerId ?? savedLedgers[0].id
         } else {
             setupDefaultLedgers()
-        }
-        save()
-        processDueRecurringPayments()
-    }
-    
-    func exportCSV() -> String {
-        var csv = "Date,Ledger,Type,Category,Subcategory,Account,ToAccount,Amount,Currency,Note\n"
-        let df = ISO8601DateFormatter()
-        for tx in transactions {
-            let sub = tx.subcategoryName ?? ""
-            let cur = accountCurrency(for: tx.accountId)
-            let ledgerName = ledgers.first(where: { $0.id == tx.ledgerId })?.name ?? (ledgers.first?.name ?? "Personal")
-            let line = "\(df.string(from: tx.date)),\(ledgerName),\(tx.type.rawValue),\(tx.categoryName),\(sub),\(accountName(for: tx.accountId)),\(accountName(for: tx.toAccountId)),\(formatExactDecimal(tx.amount)),\(cur),\"\(tx.note.replacingOccurrences(of: "\"", with: "\"\""))\"\n"
-            csv.append(line)
-        }
-        return csv
-    }
-    
-    func resetAllData() {
-        try? FileManager.default.removeItem(at: fileURL)
-        setupDefaultData()
-        save()
-    }
-    
-    // MARK: - Persistence
-    func save() {
-        if let encoded = createFullBackupData() {
-            try? encoded.write(to: fileURL, options: .atomic)
-            WidgetCenter.shared.reloadAllTimelines()
-        }
-    }
-    
-    func load() {
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(SavedAppData.self, from: data) {
-            self.categories = decoded.categories
-            self.accounts = decoded.accounts
-            self.transactions = decoded.transactions
-            self.pendingTransactions = decoded.pendingTransactions ?? []
-            self.recurringPayments = decoded.recurringPayments ?? []
-            self.shortcutRules = decoded.shortcutRules ?? []
-            self.language = decoded.language
-            self.theme = decoded.theme
-            self.currency = decoded.currency
-            self.monthlyBudget = decoded.monthlyBudget
-            self.isMonthlyBudgetEnabled = decoded.isMonthlyBudgetEnabled ?? true
-            self.isAutoSaveCapturedPayments = decoded.isAutoSaveCapturedPayments ?? false
-            self.notifyOnAutoCapture = decoded.notifyOnAutoCapture ?? true
-            self.customShortcutURL = decoded.customShortcutURL ?? ""
-            
-            if let savedLedgers = decoded.ledgers, !savedLedgers.isEmpty {
-                self.ledgers = savedLedgers
-                self.activeLedgerId = decoded.activeLedgerId ?? savedLedgers[0].id
-            } else {
-                setupDefaultLedgers()
-            }
-            processDueRecurringPayments()
-        } else {
-            setupDefaultData()
-            save()
         }
     }
     

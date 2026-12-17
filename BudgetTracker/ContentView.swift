@@ -2402,7 +2402,31 @@ struct SettingsView: View {
                     }
                 }
                 
-                Section(store.t("Backup & Migration (New Phone)", "完整備份與還原（換機專用）")) {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Label(store.t("Local Auto-Saved JSON", "本機自動儲存檔案"), systemImage: "internaldrive.fill")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(store.localBackupExists ? store.t("Ready", "已同步") : store.t("Pending", "未建立"))
+                                .font(.caption.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background((store.localBackupExists ? Color.green : Color.orange).opacity(0.15))
+                                .foregroundStyle(store.localBackupExists ? .green : .orange)
+                                .clipShape(Capsule())
+                        }
+                        Text("Documents/BudgetTrackerData.json • \(store.transactions.count) \(store.t("records", "筆紀錄"))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let modDate = store.localBackupModifiedDate {
+                            Text(store.t("Last saved: ", "最後儲存：") + modDate.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    
                     Button {
                         if let data = store.createFullBackupData() {
                             backupDocument = BudgetBackupDocument(data: data)
@@ -2418,6 +2442,25 @@ struct SettingsView: View {
                         Label(store.t("Import Full Backup (.json)", "匯入完整備份 (.json)"), systemImage: "arrow.down.doc.fill")
                     }
                     
+                    if store.localBackupExists {
+                        Button {
+                            if store.reloadFromLocalDocumentsFile() {
+                                backupStatusMessage = store.t(
+                                    "Reloaded from Documents/BudgetTrackerData.json (\(store.transactions.count) transactions).",
+                                    "已從 Documents/BudgetTrackerData.json 重新載入（共 \(store.transactions.count) 筆交易）。"
+                                )
+                            } else {
+                                backupStatusMessage = store.t(
+                                    "Could not read Documents/BudgetTrackerData.json.",
+                                    "無法讀取 Documents/BudgetTrackerData.json。"
+                                )
+                            }
+                            showBackupAlert = true
+                        } label: {
+                            Label(store.t("Reload Local BudgetTrackerData.json", "重新載入本機 BudgetTrackerData.json"), systemImage: "arrow.clockwise")
+                        }
+                    }
+                    
                     ShareLink(item: store.exportCSV(), preview: SharePreview("BudgetExport.csv")) {
                         Label(store.t("Export Transactions (CSV)", "匯出收支明細 (CSV)"), systemImage: "tablecells")
                     }
@@ -2425,6 +2468,13 @@ struct SettingsView: View {
                     Button(role: .destructive) { showResetAlert = true } label: {
                         Label(store.t("Reset All Data", "重設所有資料"), systemImage: "trash")
                     }
+                } header: {
+                    Text(store.t("Backup & Migration (New Phone)", "完整備份與還原（換機 / 7日續簽專用）"))
+                } footer: {
+                    Text(store.t(
+                        "All data is automatically saved to AppData/Documents/BudgetTrackerData.json (visible in the Files app and Xcode → Devices and Simulators → Download Container). If your 7-day free certificate expires, download the container before deleting the app, then re-import BudgetTrackerData.json after reinstalling.",
+                        "所有資料均會自動同步儲存至 AppData/Documents/BudgetTrackerData.json（可於 iPhone「檔案」App 或 Xcode → Devices and Simulators → Download Container 取得）。若 7 日免費憑證過期，請先在 Xcode 下載 App Container 取出 BudgetTrackerData.json，重新安裝後再匯入即可完整還原。"
+                    ))
                 }
             }
             .navigationTitle(store.t("Settings", "設定"))
