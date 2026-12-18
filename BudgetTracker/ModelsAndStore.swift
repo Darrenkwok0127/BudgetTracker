@@ -2,7 +2,6 @@ import SwiftUI
 import Combine
 import UserNotifications
 import UniformTypeIdentifiers
-import WidgetKit
 
 // MARK: - Language & Theme Enums
 enum AppLanguage: String, CaseIterable, Codable {
@@ -535,7 +534,7 @@ class BudgetStore: ObservableObject {
         return appSupport.appendingPathComponent("BudgetTrackerData_backup.json")
     }()
     
-    // Shared App Group file (for Widget & App Shortcuts)
+    // Shared App Group file (for App Shortcuts)
     private let sharedGroupFileURL: URL? = {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BudgetStore.appGroupID)?
             .appendingPathComponent("BudgetTrackerData.json")
@@ -1945,13 +1944,12 @@ class BudgetStore: ObservableObject {
         // 1. Write to App Sandbox Documents/BudgetTrackerData.json (extractable via Xcode Container & Files app)
         try? encoded.write(to: localDocsFileURL, options: .atomic)
         
-        // 2. Write to Shared App Group container (for Widget & App Shortcuts)
+        // 2. Write to Shared App Group container (for App Shortcuts)
         if let sharedURL = sharedGroupFileURL {
             try? encoded.write(to: sharedURL, options: .atomic)
         }
         
         lastSavedAt = Date()
-        WidgetCenter.shared.reloadAllTimelines()
     }
     
     @discardableResult
@@ -1965,7 +1963,6 @@ class BudgetStore: ObservableObject {
             try? encoded.write(to: sharedURL, options: .atomic)
         }
         lastSavedAt = localResult.modifiedAt
-        WidgetCenter.shared.reloadAllTimelines()
         processDueRecurringPayments()
         return true
     }
