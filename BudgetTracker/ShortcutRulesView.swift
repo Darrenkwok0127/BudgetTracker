@@ -147,7 +147,11 @@ struct ShortcutRuleTestSection: View {
                             .font(.caption)
                             .foregroundStyle(preview.classification.matchedRule != nil ? .green : .orange)
                         if let matchedRule = preview.classification.matchedRule {
-                            Text(store.t("Matched Rule: ", "符合規則：") + displayRuleTitle(matchedRule))
+                            Text(
+                                store.t("Matched Rule: ", "符合規則：") +
+                                displayRuleTitle(matchedRule) +
+                                (matchedRule.autoConfirm ? store.t(" (Auto-Confirm)", "（自動確認）") : "")
+                            )
                                 .font(.caption)
                                 .foregroundStyle(.green)
                         } else {
@@ -155,6 +159,15 @@ struct ShortcutRuleTestSection: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                    
+                    HStack(spacing: 6) {
+                        Image(systemName: "creditcard.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(store.t("Account: ", "偵測帳戶：") + preview.accountName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.vertical, 4)
@@ -184,6 +197,7 @@ struct ShortcutRuleTestSection: View {
     private struct DryRunPreview {
         let amount: Double
         let currency: String
+        let accountName: String
         let categoryColor: Color
         let classification: NotificationClassificationResult
     }
@@ -205,8 +219,9 @@ struct ShortcutRuleTestSection: View {
         )
         let finalAccId = result.overrideAccountId ?? matchedAcc?.id
         let cur = store.accountCurrency(for: finalAccId)
+        let accName = store.accountName(for: finalAccId)
         let color = result.category?.displayColor ?? (txType == .income ? .green : .red)
-        return DryRunPreview(amount: cleanAmt, currency: cur, categoryColor: color, classification: result)
+        return DryRunPreview(amount: cleanAmt, currency: cur, accountName: accName, categoryColor: color, classification: result)
     }
     
     private func displayRuleTitle(_ rule: ShortcutRule) -> String {
@@ -302,10 +317,27 @@ private struct ShortcutRuleRow: View {
                                 .lineLimit(2)
                         }
                         
-                        Text(targetSummary)
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.accentColor)
-                            .lineLimit(1)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Text(targetSummary)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(Color.accentColor)
+                                    .lineLimit(1)
+                                if rule.autoConfirm {
+                                    autoConfirmBadge
+                                }
+                            }
+                            
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(targetSummary)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(Color.accentColor)
+                                    .lineLimit(1)
+                                if rule.autoConfirm {
+                                    autoConfirmBadge
+                                }
+                            }
+                        }
                     }
                     
                     Spacer()
@@ -321,6 +353,22 @@ private struct ShortcutRuleRow: View {
             ))
             .labelsHidden()
         }
+    }
+    
+    private var autoConfirmBadge: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 8, weight: .bold))
+            Text(store.t("Auto", "自動"))
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: true)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.green.opacity(0.14))
+        .foregroundStyle(.green)
+        .clipShape(Capsule())
     }
 }
 
@@ -347,15 +395,16 @@ struct AddEditShortcutRuleSheet: View {
     @State private var selectedCategoryId: UUID?
     @State private var selectedSubcategory: String
     @State private var targetAccountId: UUID?
+    @State private var autoConfirm: Bool
     
     @State private var showSubcategoryEditor = false
     @State private var showDeleteConfirm = false
     
-    init(editingRule: ShortcutRule? = nil) {
+    init(editingRule: ShortcutRule? = nil, seedRule: ShortcutRule? = nil) {
         self.editingRule = editingRule
         let store = BudgetStore.shared
         
-        if let rule = editingRule {
+        if let rule = editingRule ?? seedRule {
             let resolvedCat = store.categories.first(where: { $0.id == rule.targetCategoryId })
                 ?? store.categories.first(where: {
                     $0.type == rule.targetType && ($0.nameEN == rule.targetCategoryName || $0.nameZH == rule.targetCategoryName)
@@ -374,6 +423,7 @@ struct AddEditShortcutRuleSheet: View {
             _selectedCategoryId = State(initialValue: resolvedCat?.id)
             _selectedSubcategory = State(initialValue: rule.targetSubcategory ?? "")
             _targetAccountId = State(initialValue: rule.targetAccountId)
+            _autoConfirm = State(initialValue: rule.autoConfirm)
         } else {
             let defaultCat = store.categories.first(where: {
                 $0.type == .expense && ($0.nameEN.lowercased().contains("transport") || $0.nameZH.contains("交通"))
@@ -391,6 +441,7 @@ struct AddEditShortcutRuleSheet: View {
             _selectedCategoryId = State(initialValue: defaultCat?.id)
             _selectedSubcategory = State(initialValue: "")
             _targetAccountId = State(initialValue: nil)
+            _autoConfirm = State(initialValue: false)
         }
     }
     
@@ -651,6 +702,17 @@ struct AddEditShortcutRuleSheet: View {
                     }
                 }
                 
+                Section {
+                    Toggle(isOn: $autoConfirm) {
+                        Label(store.t("Auto-Confirm (Skip Pending)", "自動確認（跳過待確認區）"), systemImage: "bolt.fill")
+                    }
+                } footer: {
+                    Text(store.t(
+                        "When enabled, notifications matching this rule are saved straight into your transactions and update your balance immediately—even if global auto-save is turned off.",
+                        "啟用後，符合此規則的通知會直接儲存至收支明細並即時更新餘額，即使全域自動入帳為關閉狀態。"
+                    ))
+                }
+                
                 if let editingRule = editingRule {
                     Section {
                         Button(role: .destructive) {
@@ -759,7 +821,8 @@ struct AddEditShortcutRuleSheet: View {
             targetCategoryId: cat.id,
             targetCategoryName: cat.localizedName(store.language),
             targetSubcategory: cleanSub.isEmpty ? nil : cleanSub,
-            targetAccountId: targetAccountId
+            targetAccountId: targetAccountId,
+            autoConfirm: autoConfirm
         )
         
         if editingRule != nil {
@@ -768,5 +831,134 @@ struct AddEditShortcutRuleSheet: View {
             store.addShortcutRule(rule)
         }
         dismiss()
+    }
+}
+
+// MARK: - Recently Ignored Notifications Log (Last 20)
+struct IgnoredNotificationsLogView: View {
+    @EnvironmentObject var store: BudgetStore
+    @State private var statusMessage: String? = nil
+    @State private var statusSucceeded = false
+    @State private var showClearConfirm = false
+    
+    var body: some View {
+        List {
+            if let statusMessage = statusMessage {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: statusSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(statusSucceeded ? .green : .orange)
+                        Text(statusMessage)
+                            .font(.caption.bold())
+                            .foregroundStyle(statusSucceeded ? .green : .orange)
+                    }
+                }
+            }
+            
+            if store.ignoredNotifications.isEmpty {
+                Section {
+                    ContentUnavailableView {
+                        Label(store.t("No Ignored Notifications", "暫無已略過通知"), systemImage: "checkmark.shield")
+                    } description: {
+                        Text(store.t(
+                            "The last 20 notifications skipped by the ad/non-payment filter will appear here so you can log any real transaction with one tap.",
+                            "最近 20 則被廣告或非付款過濾器略過的通知會顯示於此，方便你一鍵補回真實交易。"
+                        ))
+                    }
+                    .padding(.vertical, 20)
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                Section {
+                    ForEach(store.ignoredNotifications) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(entry.appName.isEmpty ? store.t("Notification", "通知") : entry.appName)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text(entry.date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            
+                            Text(entry.displayText)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(4)
+                            
+                            HStack(spacing: 8) {
+                                Text(entry.reason)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .lineLimit(2)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.15))
+                                    .foregroundStyle(.orange)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                
+                                Spacer()
+                                
+                                Button {
+                                    let outcome = store.logIgnoredNotification(entry)
+                                    statusMessage = outcome.message
+                                    statusSucceeded = outcome.succeeded
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(store.t("Log Anyway", "強制記帳"))
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .fixedSize(horizontal: true, vertical: true)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.accentColor.opacity(0.15))
+                                    .foregroundStyle(Color.accentColor)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                store.removeIgnoredNotification(entry)
+                            } label: {
+                                Label(store.t("Delete", "刪除"), systemImage: "trash")
+                            }
+                        }
+                    }
+                } footer: {
+                    Text(store.t(
+                        "Only the most recent 20 skipped notifications are kept. Tapping \"Log Anyway\" bypasses the filter and sends the alert to your Pending Area (or auto-confirms if a matching rule enables it).",
+                        "僅保留最近 20 則已略過的通知。點擊「強制記帳」會略過過濾器並送入待確認區（若符合已啟用自動確認的規則則會直接入帳）。"
+                    ))
+                }
+            }
+        }
+        .navigationTitle(store.t("Ignored Notifications", "已略過通知紀錄"))
+        .iOSInlineTitle()
+        .toolbar {
+            if !store.ignoredNotifications.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(store.t("Clear Log", "清除紀錄"), role: .destructive) {
+                        showClearConfirm = true
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            store.t("Clear all ignored notification logs?", "確定清除所有已略過通知紀錄？"),
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(store.t("Clear Log", "清除紀錄"), role: .destructive) {
+                store.clearIgnoredNotifications()
+                statusMessage = nil
+            }
+            Button(store.t("Cancel", "取消"), role: .cancel) {}
+        }
     }
 }

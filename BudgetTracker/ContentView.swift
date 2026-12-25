@@ -102,7 +102,9 @@ struct MainMenuView: View {
     @State private var selectedCategoryForEdit: CategoryItem?
     @State private var reviewingPending: TransactionRecord? = nil
     @State private var showAddCategory = false
+    @State private var showTransferSheet = false
     @State private var draggedCategory: CategoryItem?
+    @State private var showClearAllPendingAlert = false
     
     let columns = [GridItem(.adaptive(minimum: 80), spacing: 16)]
     
@@ -137,6 +139,38 @@ struct MainMenuView: View {
                                 Text(store.t("Tap to edit & save", "點擊選擇帳戶與分類"))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                            }
+                            
+                            HStack(spacing: 8) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        _ = store.confirmAllPendingTransactions()
+                                    }
+                                } label: {
+                                    Label(store.t("Confirm All", "全部確認"), systemImage: "checkmark.circle.fill")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.green.opacity(0.18))
+                                        .foregroundStyle(.green)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                
+                                Button(role: .destructive) {
+                                    showClearAllPendingAlert = true
+                                } label: {
+                                    Label(store.t("Clear All", "全部清除"), systemImage: "trash.fill")
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.red.opacity(0.14))
+                                        .foregroundStyle(.red)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                
+                                Spacer()
                             }
                             
                             ForEach(store.pendingTransactions) { pending in
@@ -272,11 +306,18 @@ struct MainMenuView: View {
                     LedgerBanner()
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showAddCategory = true } label: {
-                        Image(systemName: "plus.circle")
+                    HStack(spacing: 12) {
+                        Button { showTransferSheet = true } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                        }
+                        .accessibilityLabel(store.t("Transfer", "轉帳"))
+                        Button { showAddCategory = true } label: {
+                            Image(systemName: "plus.circle")
+                        }
                     }
                 }
             }
+            .undoToastHost(store: store)
             .fullScreenCover(item: $selectedCategoryForRecord) { category in
                 AddTransactionSheet(categoryId: category.id)
             }
@@ -288,6 +329,25 @@ struct MainMenuView: View {
             }
             .sheet(isPresented: $showAddCategory) {
                 AddCategorySheet()
+            }
+            .sheet(isPresented: $showTransferSheet) {
+                TransferSheet()
+            }
+            .alert(
+                store.t("Clear all pending transactions?", "確定清除所有待確認交易？"),
+                isPresented: $showClearAllPendingAlert
+            ) {
+                Button(store.t("Cancel", "取消"), role: .cancel) {}
+                Button(store.t("Clear All", "全部清除"), role: .destructive) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.clearAllPendingTransactions()
+                    }
+                }
+            } message: {
+                Text(store.t(
+                    "This will discard all \(store.pendingTransactions.count) pending items without recording them.",
+                    "這將會捨棄全部 \(store.pendingTransactions.count) 筆待確認紀錄，且不會入帳。"
+                ))
             }
         }
     }
@@ -308,6 +368,7 @@ struct ReviewPendingTransactionSheet: View {
     @State private var selectedSubcategory: String
     @State private var date: Date
     @State private var note: String
+    @State private var seedShortcutRule: ShortcutRule? = nil
     
     init(pending: TransactionRecord) {
         self.pending = pending
@@ -442,6 +503,21 @@ struct ReviewPendingTransactionSheet: View {
                     TextField(store.t("Note", "備註"), text: $note)
                 }
                 
+                if type != .transfer {
+                    Section {
+                        Button {
+                            seedShortcutRule = buildSeedRule()
+                        } label: {
+                            Label(store.t("Create Rule from This", "由此建立捷徑規則"), systemImage: "slider.horizontal.3")
+                        }
+                    } footer: {
+                        Text(store.t(
+                            "Pre-fills a new shortcut rule with this notification's keyword, price, category, and subcategory.",
+                            "會自動帶入此通知的關鍵字、金額、分類與子分類來建立新規則。"
+                        ))
+                    }
+                }
+                
                 Section {
                     Button(role: .destructive) {
                         store.dismissPendingTransaction(pending)
@@ -450,6 +526,9 @@ struct ReviewPendingTransactionSheet: View {
                         Label(store.t("Discard Pending Record", "忽略並刪除此筆待確認"), systemImage: "trash")
                     }
                 }
+            }
+            .sheet(item: $seedShortcutRule) { seed in
+                AddEditShortcutRuleSheet(seedRule: seed)
             }
             .navigationTitle(store.t("Confirm Transaction", "確認待處理交易"))
             .iOSInlineTitle()
@@ -477,6 +556,87 @@ struct ReviewPendingTransactionSheet: View {
                 }
             }
         }
+    }
+    
+    private func buildSeedRule() -> ShortcutRule {
+        let suggestedKeywords = extractSuggestedKeywords(from: note)
+        let parsedAmt = Double(amountText).map { store.cleanDecimal($0) } ?? store.cleanDecimal(pending.amount)
+        let hasValidPrice = parsedAmt > 0
+        let cleanSub = selectedSubcategory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ruleTitle: String = {
+            if let firstKW = suggestedKeywords.first, !cleanSub.isEmpty {
+                return "\(firstKW) → \(cleanSub)"
+            } else if !cleanSub.isEmpty {
+                return cleanSub
+            } else if let firstKW = suggestedKeywords.first {
+                return firstKW
+            }
+            return ""
+        }()
+        return ShortcutRule(
+            name: ruleTitle,
+            isEnabled: true,
+            keywords: suggestedKeywords,
+            amountMatchMode: hasValidPrice ? .exactList : .any,
+            matchAmounts: hasValidPrice ? [parsedAmt] : [],
+            accountFilterId: nil,
+            targetType: type,
+            targetCategoryId: activeCategory?.id,
+            targetCategoryName: activeCategory?.localizedName(store.language) ?? selectedCategoryName,
+            targetSubcategory: cleanSub.isEmpty ? nil : cleanSub,
+            targetAccountId: nil,
+            autoConfirm: false
+        )
+    }
+    
+    private static let trailingCurrencyRegex = try! NSRegularExpression(
+        pattern: #"\s*[：:\-]?\s*(?:HKD\$|HK\$|AUD\$|A\$|AU\$|US\$|HKD|AUD|USD|RMB|CNY|\$)\s*[0-9,]+(?:\.[0-9]+)?\s*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let trailingSeparatorRegex = try! NSRegularExpression(pattern: #"\s*[：:\-]\s*$"#, options: [])
+    
+    private func extractSuggestedKeywords(from rawNote: String) -> [String] {
+        var cleaned = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasPrefix("auto:") {
+            cleaned = String(cleaned.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !cleaned.isEmpty else { return [] }
+        
+        let genericSenders: Set<String> = [
+            "octopus", "八達通", "hsbc", "hsbc hk", "payme", "alipayhk", "alipay",
+            "wallet", "銀包", "錢包", "apple pay", "bochk", "hang seng", "mox", "za bank"
+        ]
+        let accountNames = Set(store.accounts.map { $0.name.lowercased() })
+        
+        let parts = cleaned
+            .replacingOccurrences(of: " | ", with: " • ")
+            .components(separatedBy: " • ")
+        
+        var candidates: [String] = []
+        var fallback: [String] = []
+        for part in parts {
+            // Strip trailing currency/price segments like "：HK$4.20" or " HK$94.3"
+            var segment = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            let range1 = NSRange(segment.startIndex..<segment.endIndex, in: segment)
+            segment = Self.trailingCurrencyRegex.stringByReplacingMatches(in: segment, range: range1, withTemplate: "")
+            let range2 = NSRange(segment.startIndex..<segment.endIndex, in: segment)
+            segment = Self.trailingSeparatorRegex.stringByReplacingMatches(in: segment, range: range2, withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            
+            guard !segment.isEmpty else { continue }
+            fallback.append(segment)
+            let lower = segment.lowercased()
+            if !genericSenders.contains(lower) && !accountNames.contains(lower) {
+                if !candidates.contains(where: { $0.caseInsensitiveCompare(segment) == .orderedSame }) {
+                    candidates.append(segment)
+                }
+            }
+        }
+        
+        if !candidates.isEmpty {
+            return candidates
+        }
+        return fallback.isEmpty ? [cleaned] : [fallback[0]]
     }
 }
 
@@ -540,6 +700,7 @@ struct AddTransactionSheet: View {
     @State private var expression = "0"
     @State private var selectedSubcategory: String? = nil
     @State private var selectedAccountId: UUID? = nil
+    @State private var userManuallyPickedAccount = false
     @State private var note = ""
     @State private var date = Date()
     @State private var isContinuousInput = false
@@ -738,9 +899,9 @@ struct AddTransactionSheet: View {
         }
         .background(Color.appBackground)
         .onAppear {
-            if let lastId = category?.lastUsedAccountId,
-               store.accounts.contains(where: { $0.id == lastId }) {
-                selectedAccountId = lastId
+            if let preferredId = category?.preferredAccountId(forSubcategory: selectedSubcategory),
+               store.accounts.contains(where: { $0.id == preferredId }) {
+                selectedAccountId = preferredId
             } else {
                 selectedAccountId = store.accounts.first?.id
             }
@@ -754,6 +915,7 @@ struct AddTransactionSheet: View {
                 List(store.accounts) { acc in
                     Button {
                         selectedAccountId = acc.id
+                        userManuallyPickedAccount = true
                         showAccountPicker = false
                     } label: {
                         HStack(spacing: 12) {
@@ -823,7 +985,13 @@ struct AddTransactionSheet: View {
         FlowLayout(spacing: 6) {
             ForEach(cat.subcategories, id: \.self) { sub in
                 Button {
-                    selectedSubcategory = (selectedSubcategory == sub) ? nil : sub
+                    let nextSub: String? = (selectedSubcategory == sub) ? nil : sub
+                    selectedSubcategory = nextSub
+                    if !userManuallyPickedAccount,
+                       let preferredId = cat.preferredAccountId(forSubcategory: nextSub),
+                       store.accounts.contains(where: { $0.id == preferredId }) {
+                        selectedAccountId = preferredId
+                    }
                 } label: {
                     Text(sub)
                         .font(.caption.weight(.medium))
@@ -1421,6 +1589,7 @@ struct AccountsView: View {
             }
             .ledgerSwipeGesture(store: store)
             .navigationTitle(store.t("Accounts", "帳戶"))
+            .undoToastHost(store: store)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showAddAccount = true } label: {
@@ -1512,6 +1681,36 @@ struct AccountDetailView: View {
                                             .foregroundStyle(amountColor)
                                     }
                                 }
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                    Button {
+                                        withAnimation {
+                                            _ = store.duplicateTransaction(tx, date: Date())
+                                        }
+                                    } label: {
+                                        Label(store.t("Duplicate", "複製今日"), systemImage: "doc.on.doc.fill")
+                                    }
+                                    .tint(.blue)
+                                }
+                                .contextMenu {
+                                    Button {
+                                        editingTransaction = tx
+                                    } label: {
+                                        Label(store.t("Edit", "編輯"), systemImage: "pencil")
+                                    }
+                                    Button {
+                                        withAnimation {
+                                            _ = store.duplicateTransaction(tx, date: Date())
+                                        }
+                                    } label: {
+                                        Label(store.t("Duplicate Today", "複製到今日"), systemImage: "doc.on.doc")
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        store.deleteTransaction(tx)
+                                    } label: {
+                                        Label(store.t("Delete", "刪除"), systemImage: "trash")
+                                    }
+                                }
                             }
                             .onDelete { offsets in
                                 for idx in offsets {
@@ -1523,6 +1722,7 @@ struct AccountDetailView: View {
                 }
                 .navigationTitle(acc.name)
                 .iOSInlineTitle()
+                .undoToastHost(store: store)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button(store.t("Edit", "編輯")) { showEditSheet = true }
@@ -1737,13 +1937,38 @@ struct AddAccountSheet: View {
 
 // MARK: - TAB 3: Transactions Menu (Calendar + Daily Grouping + Tap-to-Edit + Charts)
 struct TransactionsView: View {
+    private enum DateFilterScope {
+        case thisMonth
+        case allMonths
+    }
+    
     @EnvironmentObject var store: BudgetStore
     @State private var currentMonth = Date()
     @State private var selectedDate: Date? = nil
     @State private var editingTransaction: TransactionRecord? = nil
     @State private var showCharts = false
     @State private var showRecurringSheet = false
+    @State private var searchText = ""
+    @State private var selectedTypeFilter: TransactionType? = nil
+    @State private var selectedAccountFilterId: UUID? = nil
+    @State private var dateScope: DateFilterScope? = nil
+    @State private var duplicateToastMessage: String? = nil
     private let calendar = Calendar.current
+    
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    
+    private var isFilteringActive: Bool {
+        !trimmedSearch.isEmpty || selectedTypeFilter != nil || selectedAccountFilterId != nil
+    }
+    
+    private var isAllMonthsActive: Bool {
+        if let scope = dateScope {
+            return scope == .allMonths
+        }
+        return !trimmedSearch.isEmpty
+    }
     
     var monthTransactions: [TransactionRecord] {
         store.activeLedgerTransactions
@@ -1751,11 +1976,83 @@ struct TransactionsView: View {
             .sorted { $0.date > $1.date }
     }
     
-    var displayedTransactions: [TransactionRecord] {
-        if let selected = selectedDate {
-            return monthTransactions.filter { calendar.isDate($0.date, inSameDayAs: selected) }
+    private struct PreparedSearch {
+        let rawQuery: String
+        let normalizedQuery: String
+        let numericValue: Double?
+        let accountLookup: [UUID: AccountItem]
+    }
+    
+    private func makePreparedSearch() -> PreparedSearch {
+        let query = trimmedSearch
+        let normalized = query
+            .replacingOccurrences(of: "HK$", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "HKD", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "A$", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "$", with: "")
+            .replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let numeric = (!normalized.isEmpty ? Double(normalized) : nil).map { store.cleanDecimal($0) }
+        let accLookup = Dictionary(uniqueKeysWithValues: store.accounts.map { ($0.id, $0) })
+        return PreparedSearch(rawQuery: query, normalizedQuery: normalized, numericValue: numeric, accountLookup: accLookup)
+    }
+    
+    private func matchesFilters(_ tx: TransactionRecord, using search: PreparedSearch) -> Bool {
+        if let typeFilter = selectedTypeFilter, tx.type != typeFilter {
+            return false
         }
-        return monthTransactions
+        if let accId = selectedAccountFilterId,
+           tx.accountId != accId && tx.toAccountId != accId {
+            return false
+        }
+        let query = search.rawQuery
+        if !query.isEmpty {
+            let acc = search.accountLookup[tx.accountId]
+            let accName = acc?.name ?? "-"
+            let toAccName = tx.toAccountId.flatMap { search.accountLookup[$0]?.name } ?? ""
+            let amountExact = store.formatExactDecimal(tx.amount)
+            let cur = acc?.currency ?? store.currency
+            let sym = store.currencySymbol(for: cur)
+            let amountWithSym = "\(sym)\(amountExact)"
+            let numericMatch: Bool = {
+                guard let target = search.numericValue else { return false }
+                return amountExact.localizedCaseInsensitiveContains(search.normalizedQuery)
+                    || abs(store.cleanDecimal(tx.amount) - target) < 0.0001
+            }()
+            
+            let textMatch = tx.note.localizedCaseInsensitiveContains(query)
+                || tx.categoryName.localizedCaseInsensitiveContains(query)
+                || (tx.subcategoryName?.localizedCaseInsensitiveContains(query) ?? false)
+                || accName.localizedCaseInsensitiveContains(query)
+                || toAccName.localizedCaseInsensitiveContains(query)
+                || amountExact.localizedCaseInsensitiveContains(query)
+                || amountWithSym.localizedCaseInsensitiveContains(query)
+                || numericMatch
+            if !textMatch {
+                return false
+            }
+        }
+        return true
+    }
+    
+    var filteredMonthTransactions: [TransactionRecord] {
+        let search = makePreparedSearch()
+        return monthTransactions.filter { matchesFilters($0, using: search) }
+    }
+    
+    var filteredTransactions: [TransactionRecord] {
+        let search = makePreparedSearch()
+        let base = isAllMonthsActive
+            ? store.activeLedgerTransactions.sorted { $0.date > $1.date }
+            : monthTransactions
+        return base.filter { matchesFilters($0, using: search) }
+    }
+    
+    var displayedTransactions: [TransactionRecord] {
+        if !isAllMonthsActive, let selected = selectedDate {
+            return filteredTransactions.filter { calendar.isDate($0.date, inSameDayAs: selected) }
+        }
+        return filteredTransactions
     }
     
     var groupedByDay: [(day: Date, items: [TransactionRecord])] {
@@ -1767,63 +2064,190 @@ struct TransactionsView: View {
         }
     }
     
-    var monthIncome: Double {
-        monthTransactions.filter { $0.type == .income }.reduce(0) { $0 + $1.amount }
+    var summarySource: [TransactionRecord] {
+        isFilteringActive ? filteredTransactions : monthTransactions
     }
     
-    var monthExpense: Double {
-        monthTransactions.filter { $0.type == .expense }.reduce(0) { $0 + $1.amount }
+    var summaryIncome: Double {
+        summarySource.filter { $0.type == .income }.reduce(0) { $0 + $1.amount }
+    }
+    
+    var summaryExpense: Double {
+        summarySource.filter { $0.type == .expense }.reduce(0) { $0 + $1.amount }
     }
     
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack {
-                    Button { changeMonth(-1) } label: { Image(systemName: "chevron.left") }
-                    Spacer()
-                    Text(monthYearString(currentMonth)).font(.headline)
-                    Spacer()
-                    Button { changeMonth(1) } label: { Image(systemName: "chevron.right") }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                
-                CalendarMonthGrid(
-                    month: currentMonth,
-                    transactions: monthTransactions,
-                    selectedDate: $selectedDate
-                )
-                .padding(.horizontal, 8)
-                
-                if let selected = selectedDate {
+                if !isAllMonthsActive {
                     HStack {
-                        Text("\(store.t("Filtered:", "已篩選：")) \(selected.formatted(date: .abbreviated, time: .omitted))")
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.accentColor)
+                        Button { changeMonth(-1) } label: { Image(systemName: "chevron.left") }
                         Spacer()
-                        Button(store.t("Show All", "顯示全部")) {
-                            selectedDate = nil
-                        }
-                        .font(.caption.bold())
+                        Text(monthYearString(currentMonth)).font(.headline)
+                        Spacer()
+                        Button { changeMonth(1) } label: { Image(systemName: "chevron.right") }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(Color.accentColor.opacity(0.1))
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    
+                    CalendarMonthGrid(
+                        month: currentMonth,
+                        transactions: isFilteringActive ? filteredMonthTransactions : monthTransactions,
+                        selectedDate: $selectedDate
+                    )
+                    .padding(.horizontal, 8)
+                    
+                    if let selected = selectedDate {
+                        HStack {
+                            Text("\(store.t("Filtered:", "已篩選：")) \(selected.formatted(date: .abbreviated, time: .omitted))")
+                                .font(.caption.bold())
+                                .foregroundStyle(Color.accentColor)
+                            Spacer()
+                            Button(store.t("Show All", "顯示全部")) {
+                                selectedDate = nil
+                            }
+                            .font(.caption.bold())
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.1))
+                    }
                 }
                 
                 HStack {
-                    SummaryMetric(title: store.t("Income", "收入"), amountText: store.formatExactDecimal(monthIncome), color: .green)
+                    SummaryMetric(title: store.t("Income", "收入"), amountText: store.formatExactDecimal(summaryIncome), color: .green)
                     Divider().frame(height: 32)
-                    SummaryMetric(title: store.t("Expense", "支出"), amountText: store.formatExactDecimal(monthExpense), color: .red)
+                    SummaryMetric(title: store.t("Expense", "支出"), amountText: store.formatExactDecimal(summaryExpense), color: .red)
                     Divider().frame(height: 32)
-                    SummaryMetric(title: store.t("Balance", "結餘"), amountText: store.formatExactDecimal(monthIncome - monthExpense), color: .primary)
+                    SummaryMetric(title: store.t("Balance", "結餘"), amountText: store.formatExactDecimal(summaryIncome - summaryExpense), color: .primary)
                 }
                 .padding(.vertical, 10)
                 .background(Color.cardBackground)
                 
+                // Quick Type / Account / Scope Filter Chips
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        filterTypeChip(label: store.t("All", "全部"), value: nil, activeColor: .accentColor)
+                        filterTypeChip(label: store.t("Expense", "支出"), value: .expense, activeColor: .red)
+                        filterTypeChip(label: store.t("Income", "收入"), value: .income, activeColor: .green)
+                        filterTypeChip(label: store.t("Transfer", "轉帳"), value: .transfer, activeColor: .blue)
+                        
+                        Divider().frame(height: 20)
+                        
+                        Menu {
+                            Button {
+                                selectedAccountFilterId = nil
+                            } label: {
+                                if selectedAccountFilterId == nil {
+                                    Label(store.t("All Accounts", "全部帳戶"), systemImage: "checkmark")
+                                } else {
+                                    Text(store.t("All Accounts", "全部帳戶"))
+                                }
+                            }
+                            Divider()
+                            ForEach(store.accounts) { acc in
+                                Button {
+                                    selectedAccountFilterId = acc.id
+                                } label: {
+                                    if selectedAccountFilterId == acc.id {
+                                        Label(acc.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(acc.name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "creditcard")
+                                    .font(.caption2)
+                                Text(selectedAccountFilterId.map { store.accountName(for: $0) } ?? store.t("Account", "帳戶"))
+                                    .font(.caption.bold())
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(selectedAccountFilterId != nil ? Color.accentColor : Color.pillBackground)
+                            .foregroundStyle(selectedAccountFilterId != nil ? Color.white : Color.primary)
+                            .clipShape(Capsule())
+                        }
+                        
+                        if isFilteringActive {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    dateScope = isAllMonthsActive ? .thisMonth : .allMonths
+                                    if isAllMonthsActive {
+                                        selectedDate = nil
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    isAllMonthsActive ? store.t("All Months", "全部月份") : store.t("This Month", "本月"),
+                                    systemImage: "calendar"
+                                )
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(isAllMonthsActive ? Color.orange.opacity(0.2) : Color.pillBackground)
+                                .foregroundStyle(isAllMonthsActive ? Color.orange : Color.primary)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    resetFilters()
+                                }
+                            } label: {
+                                Label(store.t("Reset", "重設"), systemImage: "xmark.circle.fill")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.gray.opacity(0.18))
+                                    .foregroundStyle(.secondary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                
+                if isFilteringActive {
+                    HStack {
+                        Text(store.t(
+                            "\(displayedTransactions.count) matching record(s)" + (isAllMonthsActive ? " (All Months)" : " (This Month)"),
+                            "找到 \(displayedTransactions.count) 筆符合紀錄" + (isAllMonthsActive ? "（全部月份）" : "（本月）")
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 4)
+                }
+                
+                if let toast = duplicateToastMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.on.doc.fill")
+                        Text(toast)
+                            .font(.caption.bold())
+                        Spacer()
+                    }
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.blue.opacity(0.12))
+                    .transition(.opacity)
+                }
+                
                 List {
                     if groupedByDay.isEmpty {
-                        Text(store.t("No records found.", "暫無紀錄。"))
+                        Text(isFilteringActive
+                             ? store.t("No matching records found.", "找不到符合篩選條件的紀錄。")
+                             : store.t("No records found.", "暫無紀錄。"))
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(groupedByDay, id: \.day) { group in
@@ -1870,6 +2294,32 @@ struct TransactionsView: View {
                                                 .foregroundStyle(colorFor(tx.type))
                                         }
                                     }
+                                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                        Button {
+                                            duplicateToday(tx)
+                                        } label: {
+                                            Label(store.t("Duplicate", "複製今日"), systemImage: "doc.on.doc.fill")
+                                        }
+                                        .tint(.blue)
+                                    }
+                                    .contextMenu {
+                                        Button {
+                                            editingTransaction = tx
+                                        } label: {
+                                            Label(store.t("Edit", "編輯"), systemImage: "pencil")
+                                        }
+                                        Button {
+                                            duplicateToday(tx)
+                                        } label: {
+                                            Label(store.t("Duplicate Today", "複製到今日"), systemImage: "doc.on.doc")
+                                        }
+                                        Divider()
+                                        Button(role: .destructive) {
+                                            store.deleteTransaction(tx)
+                                        } label: {
+                                            Label(store.t("Delete", "刪除"), systemImage: "trash")
+                                        }
+                                    }
                                 }
                                 .onDelete { offsets in
                                     for idx in offsets {
@@ -1898,9 +2348,29 @@ struct TransactionsView: View {
                 }
                 .listStyle(.plain)
             }
+            .searchable(
+                text: $searchText,
+                prompt: store.t("Search note, category, account, amount...", "搜尋備註、分類、帳戶或金額...")
+            )
+            .onChange(of: searchText) { _, _ in
+                if !isFilteringActive {
+                    dateScope = nil
+                }
+            }
+            .onChange(of: selectedTypeFilter) { _, _ in
+                if !isFilteringActive {
+                    dateScope = nil
+                }
+            }
+            .onChange(of: selectedAccountFilterId) { _, _ in
+                if !isFilteringActive {
+                    dateScope = nil
+                }
+            }
             .ledgerSwipeGesture(store: store)
             .navigationTitle(store.t("Transactions", "收支明細"))
             .iOSInlineTitle()
+            .undoToastHost(store: store)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     LedgerBanner()
@@ -1930,6 +2400,50 @@ struct TransactionsView: View {
         }
     }
     
+    private func filterTypeChip(label: String, value: TransactionType?, activeColor: Color) -> some View {
+        let isActive = (selectedTypeFilter == value)
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                selectedTypeFilter = value
+            }
+        } label: {
+            Text(label)
+                .font(.caption.bold())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(isActive ? activeColor : Color.pillBackground)
+                .foregroundStyle(isActive ? Color.white : Color.primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private func resetFilters() {
+        searchText = ""
+        selectedTypeFilter = nil
+        selectedAccountFilterId = nil
+        dateScope = nil
+    }
+    
+    private func duplicateToday(_ tx: TransactionRecord) {
+        if let _ = store.duplicateTransaction(tx, date: Date()) {
+            let label = tx.type == .transfer
+                ? store.t("Transfer", "轉帳")
+                : (tx.subcategoryName.map { "\(tx.categoryName) • \($0)" } ?? tx.categoryName)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                duplicateToastMessage = store.t(
+                    "Duplicated \"\(label)\" to today!",
+                    "已複製「\(label)」到今日！"
+                )
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    duplicateToastMessage = nil
+                }
+            }
+        }
+    }
+    
     func colorFor(_ type: TransactionType) -> Color {
         switch type {
         case .income: return .green
@@ -1945,9 +2459,20 @@ struct TransactionsView: View {
         }
     }
     
-    func monthYearString(_ date: Date) -> String {
+    private static let monthYearEN: DateFormatter = {
         let df = DateFormatter()
-        df.dateFormat = store.language == .english ? "MMMM yyyy" : "yyyy年 M月"
+        df.dateFormat = "MMMM yyyy"
+        return df
+    }()
+    
+    private static let monthYearZH: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy年 M月"
+        return df
+    }()
+    
+    func monthYearString(_ date: Date) -> String {
+        let df = store.language == .english ? Self.monthYearEN : Self.monthYearZH
         return df.string(from: date)
     }
 }
@@ -2099,6 +2624,13 @@ struct EditTransactionSheet: View {
                             showMakeRecurring = true
                         } label: {
                             Label(store.t("Make Recurring", "設為定期收支"), systemImage: "repeat.circle")
+                        }
+                        
+                        Button {
+                            store.duplicateTransaction(originalRecord, date: Date())
+                            dismiss()
+                        } label: {
+                            Label(store.t("Duplicate Today", "複製到今日"), systemImage: "doc.on.doc")
                         }
                     }
                 }
@@ -2478,6 +3010,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle(store.t("Settings", "設定"))
+            .undoToastHost(store: store)
             .alert(store.t("Reset all data?", "確定重設所有資料？"), isPresented: $showResetAlert) {
                 Button(store.t("Cancel", "取消"), role: .cancel) {}
                 Button(store.t("Reset", "重設"), role: .destructive) { store.resetAllData() }
@@ -2530,6 +3063,8 @@ struct PaymentCaptureSettingsView: View {
     private let iCloudShortcutURL = "https://www.icloud.com/shortcuts/5833d3ea3e57489993e35af291097e83"
     private func triggerTestNotification(app: String, title: String, subtitle: String, body: String) {
         store.requestNotificationPermission()
+        let previousTopPending = store.pendingTransactions.first
+        let previousTxIds = Set(store.transactions.map { $0.id })
         lastTestResult = store.capturePaymentNotification(
             appName: app,
             title: title,
@@ -2538,9 +3073,18 @@ struct PaymentCaptureSettingsView: View {
             forcePending: true,
             sendSyncNotification: false
         )
-        if let latest = store.pendingTransactions.first {
+        if let newTx = store.transactions.first(where: { !previousTxIds.contains($0.id) }) {
+            let byRule = lastTestResult.contains("Auto-Confirmed by Rule") || lastTestResult.contains("已依規則自動確認入帳")
             Task {
-                await store.deliverPendingNotification(for: latest)
+                await store.deliverAutoRecordedNotification(for: newTx, autoConfirmedByRule: byRule)
+            }
+        } else if let latestPending = store.pendingTransactions.first,
+                  latestPending.id != previousTopPending?.id ||
+                  latestPending.note != previousTopPending?.note ||
+                  latestPending.accountId != previousTopPending?.accountId ||
+                  latestPending.type != previousTopPending?.type {
+            Task {
+                await store.deliverPendingNotification(for: latestPending)
             }
         }
     }
@@ -2555,6 +3099,24 @@ struct PaymentCaptureSettingsView: View {
                         if newValue { store.requestNotificationPermission() }
                         store.save()
                     }
+                
+                NavigationLink {
+                    IgnoredNotificationsLogView()
+                } label: {
+                    HStack {
+                        Label(store.t("Ignored Notifications Log", "已略過通知紀錄"), systemImage: "hand.raised.slash")
+                        Spacer()
+                        if !store.ignoredNotifications.isEmpty {
+                            Text("\(store.ignoredNotifications.count)")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.15))
+                                .foregroundStyle(.orange)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
             }
             
             Section(store.t("Apple Shortcuts", "Apple 捷徑")) {
@@ -2980,6 +3542,59 @@ extension View {
         #else
         self
         #endif
+    }
+    
+    func undoToastHost(store: BudgetStore) -> some View {
+        self.safeAreaInset(edge: .bottom, spacing: 0) {
+            if let banner = store.activeUndoBanner {
+                HStack(spacing: 10) {
+                    Image(systemName: "trash.slash.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(banner.message)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.performUndo()
+                        }
+                    } label: {
+                        Text(store.t("Undo", "復原"))
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.yellow)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.dismissUndoBanner()
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white.opacity(0.75))
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(red: 0.14, green: 0.14, blue: 0.16).opacity(0.96))
+                        .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: store.activeUndoBanner?.id)
     }
 }
 

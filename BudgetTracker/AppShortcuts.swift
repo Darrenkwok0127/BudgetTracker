@@ -40,7 +40,8 @@ struct LogPaymentNotificationIntent: AppIntent {
         let store = BudgetStore.shared
         store.load()
         
-        let previousTopId = store.pendingTransactions.first?.id
+        let previousTopPending = store.pendingTransactions.first
+        let previousTxIds = Set(store.transactions.map { $0.id })
         
         let resultMessage = store.capturePaymentNotification(
             appName: appName,
@@ -51,10 +52,16 @@ struct LogPaymentNotificationIntent: AppIntent {
             sendSyncNotification: false
         )
         
-        // Await rich notification delivery if a new pending record was added or merged
-        if let latest = store.pendingTransactions.first,
-           latest.id != previousTopId || abs(latest.date.timeIntervalSinceNow) < 5 {
-            await store.deliverPendingNotification(for: latest)
+        // Deliver auto-recorded notification if a rule auto-confirmed it, or rich pending notification if queued/merged
+        if let newTx = store.transactions.first(where: { !previousTxIds.contains($0.id) }) {
+            let byRule = resultMessage.contains("Auto-Confirmed by Rule") || resultMessage.contains("已依規則自動確認入帳")
+            await store.deliverAutoRecordedNotification(for: newTx, autoConfirmedByRule: byRule)
+        } else if let latestPending = store.pendingTransactions.first,
+                  latestPending.id != previousTopPending?.id ||
+                  latestPending.note != previousTopPending?.note ||
+                  latestPending.accountId != previousTopPending?.accountId ||
+                  latestPending.type != previousTopPending?.type {
+            await store.deliverPendingNotification(for: latestPending)
         }
         
         return .result(dialog: "\(resultMessage)")
@@ -102,7 +109,7 @@ struct AutoLogPaymentIntent: AppIntent {
             : "Octopus"
         
         // Keep Wallet's currency symbol if present (e.g., HK$3.40 / A$5.00), otherwise use app default
-        let amountWithCurrency = (rawAmount.contains("$") || rawAmount.range(of: "[A-Za-z]", options: .regularExpression) != nil)
+        let amountWithCurrency = (rawAmount.contains("$") || rawAmount.contains(where: { $0.isASCII && $0.isLetter }))
             ? rawAmount
             : "\(store.currencySymbol(for: store.currency))\(store.formatExactDecimal(parsedAmount))"
         

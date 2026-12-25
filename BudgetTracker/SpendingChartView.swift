@@ -227,9 +227,20 @@ struct SpendingChartView: View {
         }
     }
     
-    func monthYearString(_ date: Date) -> String {
+    private static let monthYearEN: DateFormatter = {
         let df = DateFormatter()
-        df.dateFormat = store.language == .english ? "MMMM yyyy" : "yyyy年 M月"
+        df.dateFormat = "MMMM yyyy"
+        return df
+    }()
+    
+    private static let monthYearZH: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy年 M月"
+        return df
+    }()
+    
+    func monthYearString(_ date: Date) -> String {
+        let df = store.language == .english ? Self.monthYearEN : Self.monthYearZH
         return df.string(from: date)
     }
 }
