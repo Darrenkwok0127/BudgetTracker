@@ -607,20 +607,22 @@ struct AddEditShortcutRuleSheet: View {
                             .padding(.vertical, 4)
                         }
                     } else if amountMatchMode == .range {
-                        HStack {
-                            Text(store.t("Min Amount", "最低金額"))
-                            Spacer()
-                            TextField(store.t("Optional", "選填"), text: $minAmountText)
-                                .iOSDecimalPad()
-                                .multilineTextAlignment(.trailing)
-                        }
-                        HStack {
-                            Text(store.t("Max Amount", "最高金額"))
-                            Spacer()
-                            TextField(store.t("Optional", "選填"), text: $maxAmountText)
-                                .iOSDecimalPad()
-                                .multilineTextAlignment(.trailing)
-                        }
+                        CalculatorAmountField(
+                            text: $minAmountText,
+                            placeholder: store.t("Optional", "選填"),
+                            currencyLabel: store.currency,
+                            leadingLabel: store.t("Min Amount", "最低金額"),
+                            allowZeroOrNegative: true,
+                            allowEmptyClear: true
+                        )
+                        CalculatorAmountField(
+                            text: $maxAmountText,
+                            placeholder: store.t("Optional", "選填"),
+                            currencyLabel: store.currency,
+                            leadingLabel: store.t("Max Amount", "最高金額"),
+                            allowZeroOrNegative: true,
+                            allowEmptyClear: true
+                        )
                     }
                     
                     Picker(store.t("Source Account Filter", "限定通知帳戶"), selection: $accountFilterId) {

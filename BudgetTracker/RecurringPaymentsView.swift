@@ -491,12 +491,13 @@ struct AddEditRecurringPaymentSheet: View {
                         }
                     }
                     
-                    HStack {
-                        Text(store.accountCurrency(for: accountId)).bold()
-                        TextField("0.00", text: $amountText)
-                            .iOSDecimalPad()
-                            .font(.title3.bold())
-                    }
+                    CalculatorAmountField(
+                        text: $amountText,
+                        placeholder: "0.00",
+                        currencyLabel: store.accountCurrency(for: accountId),
+                        showLeadingCurrency: true,
+                        font: .title3.bold()
+                    )
                 }
                 
                 if type == .transfer {

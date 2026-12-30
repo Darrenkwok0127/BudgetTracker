@@ -1537,14 +1537,25 @@ class BudgetStore: ObservableObject {
             return t("No account available.", "找不到可用帳戶。")
         }
         
-        let noteParts: [String] = {
+        let detailParts: [String] = {
             if !cleanSubtitle.isEmpty {
                 return [cleanTitle, cleanSubtitle].filter { !$0.isEmpty }
             }
             return [cleanTitle, cleanBody].filter { !$0.isEmpty }
         }()
+        var noteParts: [String] = []
+        if !cleanApp.isEmpty {
+            noteParts.append(cleanApp)
+        }
+        for part in detailParts {
+            if let first = noteParts.first, part.caseInsensitiveCompare(first) == .orderedSame {
+                continue
+            }
+            noteParts.append(part)
+        }
+        let detailOnly = detailParts.joined(separator: " • ")
         let displayDetail = noteParts.joined(separator: " • ")
-        let shortNote = "Auto: \(displayDetail.prefix(55))"
+        let shortNote = "Auto: \(displayDetail.prefix(70))"
         
         // Two-Way Smart Merge for Twin Top-Up Alerts (Wallet "增值" <-> HSBC "直接付款授權")
         let mergeWindow: TimeInterval = 300
@@ -1558,8 +1569,8 @@ class BudgetStore: ObservableObject {
                 $0.type == .transfer && $0.amount == cleanAmt && abs($0.date.timeIntervalSinceNow) < mergeWindow
             }) {
                 pendingTransactions[existingIdx].accountId = primaryAcc.id
-                if !pendingTransactions[existingIdx].note.contains(displayDetail.prefix(12)) {
-                    pendingTransactions[existingIdx].note += " | \(displayDetail.prefix(25))"
+                if !pendingTransactions[existingIdx].note.contains(detailOnly.prefix(12)) {
+                    pendingTransactions[existingIdx].note += " | \(displayDetail.prefix(30))"
                 }
                 let merged = pendingTransactions.remove(at: existingIdx)
                 pendingTransactions.insert(merged, at: 0)
@@ -1584,8 +1595,8 @@ class BudgetStore: ObservableObject {
                 if let oct = octopusAcc {
                     pendingTransactions[existingIdx].toAccountId = oct.id
                 }
-                if !pendingTransactions[existingIdx].note.contains(displayDetail.prefix(12)) {
-                    pendingTransactions[existingIdx].note += " | \(displayDetail.prefix(25))"
+                if !pendingTransactions[existingIdx].note.contains(detailOnly.prefix(12)) {
+                    pendingTransactions[existingIdx].note += " | \(displayDetail.prefix(30))"
                 }
                 let merged = pendingTransactions.remove(at: existingIdx)
                 pendingTransactions.insert(merged, at: 0)

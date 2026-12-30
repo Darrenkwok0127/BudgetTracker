@@ -445,12 +445,13 @@ struct ReviewPendingTransactionSheet: View {
                         }
                     }
                     
-                    HStack {
-                        Text(store.accountCurrency(for: accountId)).bold()
-                        TextField("0.00", text: $amountText)
-                            .iOSDecimalPad()
-                            .font(.title3.bold())
-                    }
+                    CalculatorAmountField(
+                        text: $amountText,
+                        placeholder: "0.00",
+                        currencyLabel: store.accountCurrency(for: accountId),
+                        showLeadingCurrency: true,
+                        font: .title3.bold()
+                    )
                 }
                 
                 if type == .transfer {
@@ -728,8 +729,15 @@ struct AddTransactionSheet: View {
         store.currencySymbol(for: activeCurrency)
     }
     
+    var evalResult: CalculatorMath.EvalResult {
+        CalculatorMath.evaluateDetailed(expression)
+    }
+    
     var evaluatedAmount: Double {
-        evaluateExpression(expression)
+        if case .value(let val) = evalResult, val > 0 {
+            return NSDecimalNumber(decimal: val).doubleValue
+        }
+        return 0
     }
     
     var body: some View {
@@ -765,6 +773,16 @@ struct AddTransactionSheet: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.4)
                     .padding(.horizontal, 20)
+                
+                if case .divisionByZero = evalResult {
+                    Text(store.t("Cannot divide by 0", "不能除以 0"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                } else if CalculatorMath.hasOperator(expression), case .value(let val) = evalResult {
+                    Text("= \(activeSymbol)\(CalculatorMath.format(val))")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(val > 0 ? accentTeal : .orange)
+                }
                 
                 if !note.isEmpty {
                     Text(note)
@@ -847,11 +865,18 @@ struct AddTransactionSheet: View {
             .padding(.horizontal, 4)
             .background(accentBlue)
             
-            // Custom 4x4 Calculator Numpad
+            // Custom 5x4 Calculator Numpad (C, ÷, ×, =, ⌫, +, −)
             VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    actionKey(text: "C", tint: .orange, height: 42) { expression = "0" }
+                    actionKey(text: "÷", tint: accentTeal, height: 42) { appendOperator("÷") }
+                    actionKey(text: "×", tint: accentTeal, height: 42) { appendOperator("×") }
+                    actionKey(text: "=", tint: .white, background: accentTeal, height: 42) { commitEquals() }
+                }
                 HStack(spacing: 6) {
                     numKey("7"); numKey("8"); numKey("9")
                     actionKey(systemImage: "delete.left", tint: accentTeal) { backspace() }
+                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in expression = "0" })
                 }
                 HStack(spacing: 6) {
                     numKey("4"); numKey("5"); numKey("6")
@@ -859,7 +884,7 @@ struct AddTransactionSheet: View {
                 }
                 HStack(spacing: 6) {
                     numKey("1"); numKey("2"); numKey("3")
-                    actionKey(text: "-", tint: accentTeal) { appendOperator("-") }
+                    actionKey(text: "−", tint: accentTeal) { appendOperator("−") }
                 }
                 HStack(spacing: 6) {
                     Button { showAccountPicker = true } label: {
@@ -872,7 +897,7 @@ struct AddTransactionSheet: View {
                                 .foregroundStyle(accentTeal)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 58)
+                        .frame(height: 54)
                         .background(Color.keyBackground)
                         .cornerRadius(8)
                     }
@@ -886,8 +911,8 @@ struct AddTransactionSheet: View {
                             .font(.title2.bold())
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 58)
-                            .background(accentBlue)
+                            .frame(height: 54)
+                            .background((evaluatedAmount > 0 && selectedAccountId != nil) ? accentBlue : Color.gray.opacity(0.4))
                             .cornerRadius(8)
                     }
                     .buttonStyle(.plain)
@@ -1023,14 +1048,21 @@ struct AddTransactionSheet: View {
                 .font(.title2.bold())
                 .foregroundStyle(Color.primary)
                 .frame(maxWidth: .infinity)
-                .frame(height: 58)
+                .frame(height: 54)
                 .background(Color.keyBackground)
                 .cornerRadius(8)
         }
         .buttonStyle(.plain)
     }
     
-    private func actionKey(text: String? = nil, systemImage: String? = nil, tint: Color, action: @escaping () -> Void) -> some View {
+    private func actionKey(
+        text: String? = nil,
+        systemImage: String? = nil,
+        tint: Color,
+        background: Color = Color.keyBackground,
+        height: CGFloat = 54,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Group {
                 if let text = text {
@@ -1041,56 +1073,29 @@ struct AddTransactionSheet: View {
             }
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .background(Color.keyBackground)
+            .frame(height: height)
+            .background(background)
             .cornerRadius(8)
         }
         .buttonStyle(.plain)
     }
     
     private func appendDigit(_ d: String) {
-        if d == "." {
-            let lastPart = expression.components(separatedBy: CharacterSet(charactersIn: "+-")).last ?? ""
-            if lastPart.contains(".") { return }
-            expression += "."
-        } else {
-            expression = (expression == "0") ? d : (expression + d)
-        }
+        expression = CalculatorMath.appendDigit(d, to: expression)
     }
     
     private func appendOperator(_ op: String) {
-        guard let last = expression.last else { return }
-        if last == "+" || last == "-" || last == "." {
-            expression.removeLast()
-        }
-        expression += op
+        expression = CalculatorMath.appendOperator(op, to: expression)
     }
     
     private func backspace() {
-        if expression.count <= 1 {
-            expression = "0"
-        } else {
-            expression.removeLast()
-        }
+        expression = CalculatorMath.backspace(expression)
     }
     
-    private func evaluateExpression(_ expr: String) -> Double {
-        var total = Decimal(0)
-        var currentNumber = ""
-        var currentOp: Character = "+"
-        
-        for ch in expr + "+" {
-            if ch == "+" || ch == "-" {
-                if let val = Decimal(string: currentNumber) {
-                    total = (currentOp == "+") ? (total + val) : (total - val)
-                }
-                currentNumber = ""
-                currentOp = ch
-            } else {
-                currentNumber.append(ch)
-            }
+    private func commitEquals() {
+        if case .value(let val) = evalResult {
+            expression = CalculatorMath.format(val)
         }
-        return total > 0 ? NSDecimalNumber(decimal: total).doubleValue : 0
     }
     
     private func saveRecord() {
@@ -1770,13 +1775,13 @@ struct EditAccountSheet: View {
                             Text(cur).tag(cur)
                         }
                     }
-                    HStack {
-                        Text(store.t("Balance", "餘額"))
-                        Spacer()
-                        TextField("0.00", text: $balanceText)
-                            .iOSDecimalPad()
-                            .multilineTextAlignment(.trailing)
-                    }
+                    CalculatorAmountField(
+                        text: $balanceText,
+                        placeholder: "0.00",
+                        currencyLabel: currency,
+                        leadingLabel: store.t("Balance", "餘額"),
+                        allowZeroOrNegative: true
+                    )
                 }
                 
                 // New Bank Badges + Emoji + Symbols Picker
@@ -1841,10 +1846,13 @@ struct TransferSheet: View {
                         Text("\(acc.name) (\(acc.currency))").tag(Optional(acc.id))
                     }
                 }
-                HStack {
-                    Text(store.accountCurrency(for: fromAccountId)).bold()
-                    TextField("0.00", text: $amountText).iOSDecimalPad()
-                }
+                CalculatorAmountField(
+                    text: $amountText,
+                    placeholder: "0.00",
+                    currencyLabel: store.accountCurrency(for: fromAccountId),
+                    showLeadingCurrency: true,
+                    font: .title3.bold()
+                )
                 TextField(store.t("Note (Optional)", "備註（選填）"), text: $note)
             }
             .navigationTitle(store.t("Transfer Money", "帳戶轉帳"))
@@ -1900,13 +1908,13 @@ struct AddAccountSheet: View {
                             Text(cur).tag(cur)
                         }
                     }
-                    HStack {
-                        Text(store.t("Initial Balance", "初始餘額"))
-                        Spacer()
-                        TextField("0.00", text: $balanceText)
-                            .iOSDecimalPad()
-                            .multilineTextAlignment(.trailing)
-                    }
+                    CalculatorAmountField(
+                        text: $balanceText,
+                        placeholder: "0.00",
+                        currencyLabel: currency,
+                        leadingLabel: store.t("Initial Balance", "初始餘額"),
+                        allowZeroOrNegative: true
+                    )
                 }
                 
                 // New Bank Badges + Emoji + Symbols Picker
@@ -1949,6 +1957,8 @@ struct TransactionsView: View {
     @State private var showCharts = false
     @State private var showRecurringSheet = false
     @State private var searchText = ""
+    @State private var showSearchBar = false
+    @FocusState private var isSearchFieldFocused: Bool
     @State private var selectedTypeFilter: TransactionType? = nil
     @State private var selectedAccountFilterId: UUID? = nil
     @State private var dateScope: DateFilterScope? = nil
@@ -2079,6 +2089,56 @@ struct TransactionsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if showSearchBar {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            
+                            TextField(
+                                store.t("Search note, category, account, amount...", "搜尋備註、分類、帳戶或金額..."),
+                                text: $searchText
+                            )
+                            .focused($isSearchFieldFocused)
+                            .onAppear { isSearchFieldFocused = true }
+                            .submitLabel(.search)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                            
+                            if !searchText.isEmpty {
+                                Button {
+                                    searchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.pillBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        
+                        Button(store.t("Cancel", "取消")) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                searchText = ""
+                                isSearchFieldFocused = false
+                                showSearchBar = false
+                            }
+                        }
+                        .font(.subheadline)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.appBackground)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                
                 if !isAllMonthsActive {
                     HStack {
                         Button { changeMonth(-1) } label: { Image(systemName: "chevron.left") }
@@ -2348,10 +2408,6 @@ struct TransactionsView: View {
                 }
                 .listStyle(.plain)
             }
-            .searchable(
-                text: $searchText,
-                prompt: store.t("Search note, category, account, amount...", "搜尋備註、分類、帳戶或金額...")
-            )
             .onChange(of: searchText) { _, _ in
                 if !isFilteringActive {
                     dateScope = nil
@@ -2372,6 +2428,15 @@ struct TransactionsView: View {
             .iOSInlineTitle()
             .undoToastHost(store: store)
             .toolbar {
+                #if os(iOS)
+                ToolbarItem(placement: .topBarLeading) {
+                    searchToggleButton
+                }
+                #else
+                ToolbarItem(placement: .navigation) {
+                    searchToggleButton
+                }
+                #endif
                 ToolbarItem(placement: .principal) {
                     LedgerBanner()
                 }
@@ -2400,6 +2465,21 @@ struct TransactionsView: View {
         }
     }
     
+    private var searchToggleButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if showSearchBar {
+                    isSearchFieldFocused = false
+                }
+                showSearchBar.toggle()
+            }
+        } label: {
+            Image(systemName: !trimmedSearch.isEmpty ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                .foregroundStyle((showSearchBar || !trimmedSearch.isEmpty) ? Color.accentColor : Color.primary)
+        }
+        .accessibilityLabel(store.t("Search", "搜尋"))
+    }
+    
     private func filterTypeChip(label: String, value: TransactionType?, activeColor: Color) -> some View {
         let isActive = (selectedTypeFilter == value)
         return Button {
@@ -2420,6 +2500,8 @@ struct TransactionsView: View {
     
     private func resetFilters() {
         searchText = ""
+        isSearchFieldFocused = false
+        showSearchBar = false
         selectedTypeFilter = nil
         selectedAccountFilterId = nil
         dateScope = nil
@@ -2554,12 +2636,13 @@ struct EditTransactionSheet: View {
                         }
                     }
                     
-                    HStack {
-                        Text(store.accountCurrency(for: accountId)).bold()
-                        TextField("0.00", text: $amountText)
-                            .iOSDecimalPad()
-                            .font(.title3.bold())
-                    }
+                    CalculatorAmountField(
+                        text: $amountText,
+                        placeholder: "0.00",
+                        currencyLabel: store.accountCurrency(for: accountId),
+                        showLeadingCurrency: true,
+                        font: .title3.bold()
+                    )
                 }
                 
                 if type == .transfer {
@@ -2834,14 +2917,20 @@ struct SettingsView: View {
                         .onChange(of: store.isMonthlyBudgetEnabled) { _, _ in store.save() }
                     
                     if store.isMonthlyBudgetEnabled {
-                        HStack {
-                            Text(store.t("Target Limit", "預算上限"))
-                            Spacer()
-                            TextField("10000", value: $store.monthlyBudget, format: .number)
-                                .iOSDecimalPad()
-                                .multilineTextAlignment(.trailing)
-                                .onChange(of: store.monthlyBudget) { _, _ in store.save() }
-                        }
+                        CalculatorAmountField(
+                            text: Binding(
+                                get: { store.formatExactDecimal(store.monthlyBudget) },
+                                set: { newValue in
+                                    if let val = Double(newValue), val > 0 {
+                                        store.monthlyBudget = store.cleanDecimal(val)
+                                        store.save()
+                                    }
+                                }
+                            ),
+                            placeholder: "10000",
+                            currencyLabel: store.currency,
+                            leadingLabel: store.t("Target Limit", "預算上限")
+                        )
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: min(currentMonthExpense, store.monthlyBudget), total: max(store.monthlyBudget, 1))
                                 .tint(currentMonthExpense > store.monthlyBudget ? .red : .green)
@@ -3001,12 +3090,7 @@ struct SettingsView: View {
                         Label(store.t("Reset All Data", "重設所有資料"), systemImage: "trash")
                     }
                 } header: {
-                    Text(store.t("Backup & Migration (New Phone)", "完整備份與還原（換機 / 7日續簽專用）"))
-                } footer: {
-                    Text(store.t(
-                        "All data is automatically saved to AppData/Documents/BudgetTrackerData.json (visible in the Files app and Xcode → Devices and Simulators → Download Container). If your 7-day free certificate expires, download the container before deleting the app, then re-import BudgetTrackerData.json after reinstalling.",
-                        "所有資料均會自動同步儲存至 AppData/Documents/BudgetTrackerData.json（可於 iPhone「檔案」App 或 Xcode → Devices and Simulators → Download Container 取得）。若 7 日免費憑證過期，請先在 Xcode 下載 App Container 取出 BudgetTrackerData.json，重新安裝後再匯入即可完整還原。"
-                    ))
+                    Text(store.t("Backup & Migration", "完整備份與還原"))
                 }
             }
             .navigationTitle(store.t("Settings", "設定"))
